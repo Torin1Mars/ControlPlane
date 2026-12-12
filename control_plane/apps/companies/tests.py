@@ -5,9 +5,10 @@ from rest_framework.test import APITestCase
 
 from .models import Company, CompanyMembership
 from ..accounts.models import User
+from ..workspaces.models import Workspace
 
 
-# Create your tests here.
+# Create your tests here.cls
 
 
 class CompaniesAPITests(APITestCase):
@@ -86,6 +87,14 @@ class CompaniesAPITests(APITestCase):
                 user=self.owner,
                 role=CompanyMembership.Role.OWNER,
             ).exists()
+        )
+
+        # Verify that a workspace was automatically created
+        workspace = Workspace.objects.get(company=company)
+
+        self.assertEqual(
+            workspace.status,
+            Workspace.Status.READY,
         )
 
     # 2. Company listing
