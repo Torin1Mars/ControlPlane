@@ -46,12 +46,14 @@ INSTALLED_APPS = [
     'rest_framework',
     'rest_framework_simplejwt.token_blacklist',
     "drf_spectacular",
+    "storages",
 
     "apps.accounts.apps.AccountsConfig",
     "apps.companies.apps.CompaniesConfig",
     "apps.workspaces.apps.WorkspacesConfig",
     "apps.provisioning.apps.ProvisioningConfig",
     "apps.modules_registry.apps.ModulesRegistryConfig",
+    "apps.projects.apps.ProjectsConfig",
     "apps.audit.apps.AuditConfig",
 ]
 
@@ -209,3 +211,32 @@ CORS_ALLOWED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
 ]
+
+
+# =====================================================
+# FILE STORAGE — MINIO / S3
+# =====================================================
+STORAGES = {
+    "default": {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "access_key": os.getenv("MINIO_ACCESS_KEY"),
+            "secret_key": os.getenv("MINIO_SECRET_KEY"),
+            "bucket_name": os.getenv("MINIO_BUCKET_NAME", "openplm-files"),
+            "endpoint_url": os.getenv(
+                "MINIO_ENDPOINT_URL",
+                "http://127.0.0.1:9000",
+            ),
+            "region_name": "us-east-1",
+            "addressing_style": "path",
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "file_overwrite": False,
+            "querystring_auth": True,
+        },
+    },
+
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+}

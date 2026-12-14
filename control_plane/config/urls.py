@@ -41,7 +41,9 @@ urlpatterns = [
     path(f"api/{api_ver}/workspaces/", include('apps.workspaces.urls')),
     path(f"api/{api_ver}/modules/", include('apps.modules_registry.urls')),
     path(f"api/{api_ver}/provisioning/", include('apps.provisioning.urls')),
+    path(f"api/{api_ver}/projects/", include("apps.projects.urls")),
     path(f"api/{api_ver}/audit/", include('apps.audit.urls')),
+
 
     path("api/schema/",SpectacularAPIView.as_view(),name="schema"),
     path("api/docs/",SpectacularSwaggerView.as_view(url_name="schema"),name="swagger-ui"),

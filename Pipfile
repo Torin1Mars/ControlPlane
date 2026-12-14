@@ -13,6 +13,7 @@ djangorestframework-simplejwt = "*"
 drf-spectacular = "*"
 dotenv = "*"
 django-cors-headers = "*"
+django-storages = {extras = ["s3"], version = "*"}
 
 [dev-packages]
 
