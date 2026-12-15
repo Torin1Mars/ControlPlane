@@ -4,6 +4,7 @@ from django.shortcuts import render
 
 
 from django.db import transaction
+from django.shortcuts import get_object_or_404
 
 from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
@@ -15,6 +16,14 @@ from ..audit.services import (
     record_audit_event,
     get_client_ip,
 )
+
+
+from rest_framework.parsers import MultiPartParser, FormParser
+from rest_framework.exceptions import ValidationError
+
+from .models import ProjectFile
+from .serializers import ProjectFileSerializer
+
 
 
 class ProjectListCreateView(generics.ListCreateAPIView):
@@ -110,3 +119,44 @@ class ProjectDetailView(generics.RetrieveUpdateDestroyAPIView):
         )
 
         instance.delete()
+
+class ProjectFileListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = ProjectFileSerializer
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def get_project(self):
+        return get_object_or_404(
+            Project.objects.filter(
+                workspace__company__memberships__user=self.request.user
+            ),
+            pk=self.kwargs["project_id"],
+        )
+
+    def get_queryset(self):
+        project = self.get_project()
+
+        return (
+            ProjectFile.objects.filter(
+                project=project
+            )
+            .select_related("project", "uploaded_by")
+        )
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        project = self.get_project()
+
+        uploaded_file = self.request.FILES.get("file")
+
+        if not uploaded_file:
+            raise ValidationError({
+                "file": "A file is required."
+            })
+
+        serializer.save(
+            project=project,
+            uploaded_by=self.request.user,
+            original_name=uploaded_file.name,
+        )

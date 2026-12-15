@@ -1,8 +1,8 @@
 
 from rest_framework import serializers
 
-from .models import Project
-from apps.workspaces.models import Workspace
+from .models import Project, ProjectFile
+from ..workspaces.models import Workspace
 
 
 class ProjectSerializer(serializers.ModelSerializer):
@@ -84,4 +84,38 @@ class ProjectSerializer(serializers.ModelSerializer):
             "created_by_email",
             "created_at",
             "updated_at",
+        ]
+
+
+
+class ProjectFileSerializer(serializers.ModelSerializer):
+
+    uploaded_by_email = serializers.EmailField(
+        source="uploaded_by.email",
+        read_only=True,
+    )
+
+    class Meta:
+        model = ProjectFile
+        fields = [
+            "id",
+            "project",
+            "uploaded_by",
+            "uploaded_by_email",
+            "original_name",
+            "file",
+            "file_type",
+            "file_size",
+            "created_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "project",
+            "uploaded_by",
+            "uploaded_by_email",
+            "original_name",
+            "file_type",
+            "file_size",
+            "created_at",
         ]

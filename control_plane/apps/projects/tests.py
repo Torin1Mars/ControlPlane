@@ -8,10 +8,14 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.files.storage import default_storage
+
 from ..accounts.models import User
 from ..companies.models import Company, CompanyMembership
 from ..workspaces.models import Workspace
 from ..projects.models import Project
+from ..projects.models import ProjectFile
 
 
 class ProjectAPITests(APITestCase):
@@ -261,3 +265,220 @@ class ProjectAPITests(APITestCase):
         response = self.client.get(self.list_url)
 
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+class ProjectFileAPITests(APITestCase):
+
+    def setUp(self):
+        self.user_a = User.objects.create_user(
+            email="file_owner_a@example.com",
+            name="File Owner A",
+            password="TestPassword123!",
+        )
+
+        self.company_a = Company.objects.create(
+            name="File Company A",
+            created_by=self.user_a,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.company_a,
+            user=self.user_a,
+            role=CompanyMembership.Role.OWNER,
+        )
+
+        self.workspace_a = Workspace.objects.create(
+            company=self.company_a,
+            status=Workspace.Status.READY,
+        )
+
+        self.project_a = Project.objects.create(
+            workspace=self.workspace_a,
+            created_by=self.user_a,
+            name="Project A",
+        )
+
+        self.user_b = User.objects.create_user(
+            email="file_owner_b@example.com",
+            name="File Owner B",
+            password="TestPassword123!",
+        )
+
+        self.company_b = Company.objects.create(
+            name="File Company B",
+            created_by=self.user_b,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.company_b,
+            user=self.user_b,
+            role=CompanyMembership.Role.OWNER,
+        )
+
+        self.workspace_b = Workspace.objects.create(
+            company=self.company_b,
+            status=Workspace.Status.READY,
+        )
+
+        self.project_b = Project.objects.create(
+            workspace=self.workspace_b,
+            created_by=self.user_b,
+            name="Project B",
+        )
+
+        self.url_a = reverse(
+            "project-file-list-create",
+            kwargs={"project_id": self.project_a.id},
+        )
+
+        self.url_b = reverse(
+            "project-file-list-create",
+            kwargs={"project_id": self.project_b.id},
+        )
+
+        self.uploaded_storage_names = []
+
+    def tearDown(self):
+        for name in self.uploaded_storage_names:
+            default_storage.delete(name)
+
+    def make_file(self, name="assembly.step"):
+        return SimpleUploadedFile(
+            name,
+            b"Test CAD file content",
+            content_type="application/octet-stream",
+        )
+
+    def test_authenticated_user_can_upload_file(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_a,
+            {"file": self.make_file()},
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        file_record = ProjectFile.objects.get(
+            project=self.project_a
+        )
+
+        self.uploaded_storage_names.append(file_record.file.name)
+
+        self.assertEqual(file_record.uploaded_by, self.user_a)
+        self.assertEqual(file_record.original_name, "assembly.step")
+        self.assertEqual(file_record.file_size, len(b"Test CAD file content"))
+        self.assertEqual(file_record.file_type, "step")
+        self.assertTrue(default_storage.exists(file_record.file.name))
+
+    def test_authenticated_user_can_list_own_project_files(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        upload_response = self.client.post(
+            self.url_a,
+            {"file": self.make_file()},
+            format="multipart",
+        )
+
+        self.assertEqual(
+            upload_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        file_record = ProjectFile.objects.get(project=self.project_a)
+        self.uploaded_storage_names.append(file_record.file.name)
+
+        response = self.client.get(self.url_a)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(
+            response.data[0]["original_name"],
+            "assembly.step",
+        )
+
+    def test_user_cannot_list_another_company_files(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.get(self.url_b)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_user_cannot_upload_to_another_company_project(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_b,
+            {"file": self.make_file()},
+            format="multipart",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        self.assertFalse(
+            ProjectFile.objects.filter(project=self.project_b).exists()
+        )
+
+    def test_unauthenticated_user_cannot_upload(self):
+        response = self.client.post(
+            self.url_a,
+            {"file": self.make_file()},
+            format="multipart",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+
+    def test_upload_without_file_is_rejected(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_a,
+            {},
+            format="multipart",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def test_duplicate_original_filenames_are_stored_separately(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        for _ in range(2):
+            response = self.client.post(
+                self.url_a,
+                {"file": self.make_file("assembly.step")},
+                format="multipart",
+            )
+
+            self.assertEqual(
+                response.status_code,
+                status.HTTP_201_CREATED,
+            )
+
+        records = ProjectFile.objects.filter(project=self.project_a)
+
+        self.assertEqual(records.count(), 2)
+        self.assertEqual(
+            records.values("original_name").distinct().count(),
+            1,
+        )
+
+        for record in records:
+            self.uploaded_storage_names.append(record.file.name)
+
+        self.assertEqual(
+            records.values("file").distinct().count(),
+            2,
+        )
