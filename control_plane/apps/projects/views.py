@@ -2,9 +2,10 @@ from django.shortcuts import render
 
 # Create your views here.
 
-
+import mimetypes
 from django.db import transaction
 from django.shortcuts import get_object_or_404
+from django.http import FileResponse
 
 from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
@@ -159,4 +160,33 @@ class ProjectFileListCreateView(generics.ListCreateAPIView):
             project=project,
             uploaded_by=self.request.user,
             original_name=uploaded_file.name,
+        )
+
+
+class ProjectFileDownloadView(generics.GenericAPIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, project_id, file_id):
+        project_file = get_object_or_404(
+            ProjectFile.objects.filter(
+                project__workspace__company__memberships__user=request.user,
+                project_id=project_id,
+            ),
+            pk=file_id,
+        )
+
+        # Open the file from Silo storage.
+        file_handle = project_file.file.open("rb")
+
+        # Determine the appropriate content type.
+        content_type, _ = mimetypes.guess_type(
+            project_file.original_name
+        )
+
+        return FileResponse(
+            file_handle,
+            as_attachment=True,
+            filename=project_file.original_name,
+            content_type=content_type or "application/octet-stream",
         )

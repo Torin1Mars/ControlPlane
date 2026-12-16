@@ -482,3 +482,117 @@ class ProjectFileAPITests(APITestCase):
             records.values("file").distinct().count(),
             2,
         )
+
+    def test_authenticated_user_can_download_own_project_file(self):
+            self.client.force_authenticate(user=self.user_a)
+
+            upload_response = self.client.post(
+                self.url_a,
+                {"file": self.make_file("assembly.step")},
+                format="multipart",
+            )
+
+            self.assertEqual(
+                upload_response.status_code,
+                status.HTTP_201_CREATED,
+            )
+
+            file_record = ProjectFile.objects.get(
+                project=self.project_a,
+                original_name="assembly.step",
+                uploaded_by=self.user_a,
+            )
+
+            self.uploaded_storage_names.append(file_record.file.name)
+
+            download_url = reverse(
+                "project-file-download",
+                kwargs={
+                    "project_id": self.project_a.id,
+                    "file_id": file_record.id,
+                },
+            )
+
+            response = self.client.get(download_url)
+
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertIn(
+                "assembly.step",
+                response["Content-Disposition"],
+            )
+
+            downloaded_content = b"".join(response.streaming_content)
+            #response.close()
+
+            self.assertEqual(
+                downloaded_content,
+                b"Test CAD file content",
+            )
+
+    def test_user_cannot_download_another_company_file(self):
+        self.client.force_authenticate(user=self.user_b)
+
+        upload_response = self.client.post(
+            self.url_b,
+            {"file": self.make_file("private.step")},
+            format="multipart",
+        )
+
+        self.assertEqual(
+            upload_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        file_record = ProjectFile.objects.get(project=self.project_b)
+        self.uploaded_storage_names.append(file_record.file.name)
+
+        download_url = reverse(
+            "project-file-download",
+            kwargs={
+                "project_id": self.project_b.id,
+                "file_id": file_record.id,
+            },
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.get(download_url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_unauthenticated_user_cannot_download_file(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        upload_response = self.client.post(
+            self.url_a,
+            {"file": self.make_file()},
+            format="multipart",
+        )
+
+        self.assertEqual(
+            upload_response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        file_record = ProjectFile.objects.get(project=self.project_a)
+        self.uploaded_storage_names.append(file_record.file.name)
+
+        download_url = reverse(
+            "project-file-download",
+            kwargs={
+                "project_id": self.project_a.id,
+                "file_id": file_record.id,
+            },
+        )
+
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(download_url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
