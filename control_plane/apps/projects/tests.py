@@ -596,3 +596,119 @@ class ProjectFileAPITests(APITestCase):
             response.status_code,
             status.HTTP_401_UNAUTHORIZED,
         )
+
+    def test_authenticated_user_can_delete_own_project_file(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        upload_response = self.client.post(
+            self.url_a,
+            {"file": self.make_file("assembly.step")},
+            format="multipart",
+        )
+
+        self.assertEqual(upload_response.status_code, 201)
+
+        file_record = ProjectFile.objects.get(
+            project=self.project_a,
+            original_name="assembly.step",
+        )
+
+        storage_name = file_record.file.name
+        self.uploaded_storage_names.append(storage_name)
+
+        self.assertTrue(default_storage.exists(storage_name))
+
+        delete_url = reverse(
+            "project-file-delete",
+            kwargs={
+                "project_id": self.project_a.id,
+                "file_id": file_record.id,
+            },
+        )
+
+        response = self.client.delete(delete_url)
+
+        self.assertEqual(response.status_code, 204)
+
+        self.assertFalse(
+            ProjectFile.objects.filter(pk=file_record.id).exists()
+        )
+
+        self.assertFalse(default_storage.exists(storage_name))
+
+    def test_user_cannot_delete_another_company_file(self):
+        self.client.force_authenticate(user=self.user_b)
+
+        upload_response = self.client.post(
+            self.url_b,
+            {"file": self.make_file("private.step")},
+            format="multipart",
+        )
+
+        self.assertEqual(upload_response.status_code, 201)
+
+        file_record = ProjectFile.objects.get(
+            project=self.project_b,
+            original_name="private.step",
+        )
+
+        storage_name = file_record.file.name
+        self.uploaded_storage_names.append(storage_name)
+
+        self.client.force_authenticate(user=self.user_a)
+
+        delete_url = reverse(
+            "project-file-delete",
+            kwargs={
+                "project_id": self.project_b.id,
+                "file_id": file_record.id,
+            },
+        )
+
+        response = self.client.delete(delete_url)
+
+        self.assertEqual(response.status_code, 404)
+
+        self.assertTrue(
+            ProjectFile.objects.filter(pk=file_record.id).exists()
+        )
+        self.assertTrue(default_storage.exists(storage_name))
+
+
+    def test_unauthenticated_user_cannot_delete_file(self):
+            self.client.force_authenticate(user=self.user_a)
+
+            upload_response = self.client.post(
+                self.url_a,
+                {"file": self.make_file("assembly.step")},
+                format="multipart",
+            )
+
+            self.assertEqual(upload_response.status_code, 201)
+
+            file_record = ProjectFile.objects.get(
+                project=self.project_a,
+                original_name="assembly.step",
+            )
+
+            storage_name = file_record.file.name
+            self.uploaded_storage_names.append(storage_name)
+
+            self.client.force_authenticate(user=None)
+
+            delete_url = reverse(
+                "project-file-delete",
+                kwargs={
+                    "project_id": self.project_a.id,
+                    "file_id": file_record.id,
+                },
+            )
+
+            response = self.client.delete(delete_url)
+
+            self.assertEqual(response.status_code, 401)
+
+            self.assertTrue(
+                ProjectFile.objects.filter(pk=file_record.id).exists()
+            )
+            self.assertTrue(default_storage.exists(storage_name))

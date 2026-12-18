@@ -9,6 +9,7 @@ from django.http import FileResponse
 
 from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
 
 from .models import Project
 from .serializers import ProjectSerializer
@@ -190,3 +191,29 @@ class ProjectFileDownloadView(generics.GenericAPIView):
             filename=project_file.original_name,
             content_type=content_type or "application/octet-stream",
         )
+
+
+class ProjectFileDeleteView(generics.GenericAPIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, project_id, file_id):
+
+        project_file = get_object_or_404(
+            ProjectFile.objects.filter(
+                project__workspace__company__memberships__user=request.user,
+                project_id=project_id,
+            ),
+            pk=file_id,
+        )
+
+        # Delete the actual object from Silo storage first.
+        storage = project_file.file.storage
+        storage_name = project_file.file.name
+
+        storage.delete(storage_name)
+
+        # Delete the database record only after storage deletion succeeds.
+        project_file.delete()
+
+        return Response(status=204)
