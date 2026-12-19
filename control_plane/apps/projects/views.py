@@ -11,8 +11,13 @@ from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from .models import Project
-from .serializers import ProjectSerializer
+from .models import Project, ProjectFolder, ProjectFile
+from .serializers import (
+    ProjectSerializer,
+    ProjectFileSerializer,
+    ProjectFolderSerializer,
+)
+
 
 from ..audit.services import (
     record_audit_event,
@@ -25,7 +30,6 @@ from rest_framework.exceptions import ValidationError
 
 from .models import ProjectFile
 from .serializers import ProjectFileSerializer
-
 
 
 class ProjectListCreateView(generics.ListCreateAPIView):
@@ -121,6 +125,62 @@ class ProjectDetailView(generics.RetrieveUpdateDestroyAPIView):
         )
 
         instance.delete()
+
+
+class ProjectFolderListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = ProjectFolderSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_project(self):
+        return get_object_or_404(
+            Project.objects.filter(
+                workspace__company__memberships__user=self.request.user
+            ),
+            pk=self.kwargs["project_id"],
+        )
+
+    def get_queryset(self):
+        project = self.get_project()
+
+        return (
+            ProjectFolder.objects.filter(project=project)
+            .select_related("project", "parent", "created_by")
+        )
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context["project"] = self.get_project()
+        return context
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        project = self.get_project()
+
+        folder = serializer.save(
+            project=project,
+            created_by=self.request.user,
+        )
+
+        record_audit_event(
+            actor=self.request.user,
+            company=project.workspace.company,
+            event_type="project.folder.created",
+            description=(
+                f"Folder '{folder.name}' was created "
+                f"in project '{project.name}'."
+            ),
+            metadata={
+                "project_id": str(project.id),
+                "folder_id": str(folder.id),
+                "folder_name": folder.name,
+                "parent_id": (
+                    str(folder.parent_id) if folder.parent_id else None
+                ),
+            },
+            ip_address=get_client_ip(self.request),
+        )
+
 
 class ProjectFileListCreateView(generics.ListCreateAPIView):
 

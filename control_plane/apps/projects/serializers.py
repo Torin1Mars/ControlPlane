@@ -1,7 +1,7 @@
 
 from rest_framework import serializers
 
-from .models import Project, ProjectFile
+from .models import Project,ProjectFolder, ProjectFile
 from ..workspaces.models import Workspace
 
 
@@ -86,6 +86,87 @@ class ProjectSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
+
+class ProjectFolderSerializer(serializers.ModelSerializer):
+    created_by_email = serializers.EmailField(
+        source="created_by.email",
+        read_only=True,
+    )
+
+    parent = serializers.PrimaryKeyRelatedField(
+        queryset=ProjectFolder.objects.none(),
+        required=False,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = ProjectFolder
+        fields = [
+            "id",
+            "project",
+            "parent",
+            "name",
+            "created_by",
+            "created_by_email",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "project",
+            "created_by",
+            "created_by_email",
+            "created_at",
+            "updated_at",
+        ]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
+        project = self.context.get("project")
+
+        if project:
+            self.fields["parent"].queryset = ProjectFolder.objects.filter(
+                project=project
+            )
+
+    def validate_name(self, value):
+        value = value.strip()
+
+        if not value:
+            raise serializers.ValidationError(
+                "Folder name cannot be empty."
+            )
+
+        return value
+
+    def validate(self, attrs):
+        project = self.context["project"]
+        name = attrs.get(
+            "name",
+            self.instance.name if self.instance else None,
+        )
+        parent = attrs.get(
+            "parent",
+            self.instance.parent if self.instance else None,
+        )
+
+        existing = ProjectFolder.objects.filter(
+            project=project,
+            parent=parent,
+            name__iexact=name,
+        )
+
+        if self.instance:
+            existing = existing.exclude(pk=self.instance.pk)
+
+        if existing.exists():
+            raise serializers.ValidationError({
+                "name": "A folder with this name already exists in this location."
+            })
+
+        return attrs
 
 
 class ProjectFileSerializer(serializers.ModelSerializer):

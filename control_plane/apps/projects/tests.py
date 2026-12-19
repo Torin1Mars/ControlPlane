@@ -14,8 +14,7 @@ from django.core.files.storage import default_storage
 from ..accounts.models import User
 from ..companies.models import Company, CompanyMembership
 from ..workspaces.models import Workspace
-from ..projects.models import Project
-from ..projects.models import ProjectFile
+from ..projects.models import Project, ProjectFolder, ProjectFile
 
 
 class ProjectAPITests(APITestCase):
@@ -712,3 +711,353 @@ class ProjectFileAPITests(APITestCase):
                 ProjectFile.objects.filter(pk=file_record.id).exists()
             )
             self.assertTrue(default_storage.exists(storage_name))
+
+
+class ProjectFolderAPITests(APITestCase):
+
+    def setUp(self):
+        # Company A
+        self.user_a = User.objects.create_user(
+            email="folder_owner_a@example.com",
+            name="Folder Owner A",
+            password="TestPassword123!",
+        )
+
+        self.company_a = Company.objects.create(
+            name="Folder Company A",
+            created_by=self.user_a,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.company_a,
+            user=self.user_a,
+            role=CompanyMembership.Role.OWNER,
+        )
+
+        self.workspace_a = Workspace.objects.create(
+            company=self.company_a,
+            status=Workspace.Status.READY,
+        )
+
+        self.project_a = Project.objects.create(
+            workspace=self.workspace_a,
+            created_by=self.user_a,
+            name="Folder Project A",
+        )
+
+        # Company B
+        self.user_b = User.objects.create_user(
+            email="folder_owner_b@example.com",
+            name="Folder Owner B",
+            password="TestPassword123!",
+        )
+
+        self.company_b = Company.objects.create(
+            name="Folder Company B",
+            created_by=self.user_b,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.company_b,
+            user=self.user_b,
+            role=CompanyMembership.Role.OWNER,
+        )
+
+        self.workspace_b = Workspace.objects.create(
+            company=self.company_b,
+            status=Workspace.Status.READY,
+        )
+
+        self.project_b = Project.objects.create(
+            workspace=self.workspace_b,
+            created_by=self.user_b,
+            name="Folder Project B",
+        )
+
+        self.url_a = reverse(
+            "project-folder-list-create",
+            kwargs={"project_id": self.project_a.id},
+        )
+
+        self.url_b = reverse(
+            "project-folder-list-create",
+            kwargs={"project_id": self.project_b.id},
+        )
+
+    def create_folder(self, project, user, name, parent=None):
+        return ProjectFolder.objects.create(
+            project=project,
+            created_by=user,
+            name=name,
+            parent=parent,
+        )
+
+    def test_authenticated_user_can_create_root_folder(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_a,
+            {"name": "01_Design"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        folder = ProjectFolder.objects.get(name="01_Design")
+
+        self.assertEqual(folder.project, self.project_a)
+        self.assertEqual(folder.created_by, self.user_a)
+        self.assertIsNone(folder.parent)
+
+    def test_authenticated_user_can_create_nested_folder(self):
+        parent = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "01_Design",
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_a,
+            {
+                "name": "Final Models",
+                "parent": str(parent.id),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        folder = ProjectFolder.objects.get(name="Final Models")
+
+        self.assertEqual(folder.project, self.project_a)
+        self.assertEqual(folder.parent, parent)
+
+    def test_authenticated_user_can_list_own_project_folders(self):
+        self.create_folder(
+            self.project_a,
+            self.user_a,
+            "01_Design",
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.get(self.url_a)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["name"], "01_Design")
+
+    def test_user_cannot_list_another_company_folders(self):
+        self.create_folder(
+            self.project_b,
+            self.user_b,
+            "Private Folder",
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.get(self.url_b)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_user_cannot_create_folder_in_another_company_project(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_b,
+            {"name": "Unauthorized Folder"},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        self.assertFalse(
+            ProjectFolder.objects.filter(
+                name="Unauthorized Folder"
+            ).exists()
+        )
+
+    def test_unauthenticated_user_cannot_create_folder(self):
+        response = self.client.post(
+            self.url_a,
+            {"name": "Unauthorized Folder"},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+
+    def test_unauthenticated_user_cannot_list_folders(self):
+        response = self.client.get(self.url_a)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+
+    def test_user_cannot_use_parent_from_another_project(self):
+        foreign_parent = self.create_folder(
+            self.project_b,
+            self.user_b,
+            "Foreign Parent",
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_a,
+            {
+                "name": "Unauthorized Child",
+                "parent": str(foreign_parent.id),
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.assertFalse(
+            ProjectFolder.objects.filter(
+                name="Unauthorized Child"
+            ).exists()
+        )
+
+    def test_duplicate_root_folder_name_is_rejected(self):
+        self.create_folder(
+            self.project_a,
+            self.user_a,
+            "01_Design",
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_a,
+            {"name": "01_Design"},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def test_folder_names_are_case_insensitive(self):
+        self.create_folder(
+            self.project_a,
+            self.user_a,
+            "01_Design",
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_a,
+            {"name": "01_design"},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def test_duplicate_nested_folder_name_is_rejected(self):
+        parent = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "01_Design",
+        )
+
+        self.create_folder(
+            self.project_a,
+            self.user_a,
+            "Final Models",
+            parent=parent,
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_a,
+            {
+                "name": "Final Models",
+                "parent": str(parent.id),
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def test_same_folder_name_is_allowed_under_different_parents(self):
+        parent_a = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "01_Design",
+        )
+
+        parent_b = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "02_Archive",
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response_a = self.client.post(
+            self.url_a,
+            {
+                "name": "Models",
+                "parent": str(parent_a.id),
+            },
+            format="json",
+        )
+
+        response_b = self.client.post(
+            self.url_a,
+            {
+                "name": "Models",
+                "parent": str(parent_b.id),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response_a.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response_b.status_code, status.HTTP_201_CREATED)
+
+        self.assertEqual(
+            ProjectFolder.objects.filter(
+                project=self.project_a,
+                name="Models",
+            ).count(),
+            2,
+        )
+
+    def test_empty_folder_name_is_rejected(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_a,
+            {"name": "   "},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
