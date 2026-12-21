@@ -204,3 +204,102 @@ class ProjectFile(models.Model):
 
     def __str__(self):
         return f"{self.original_name} ({self.project.name})"
+
+
+class ProjectFolderTemplate(models.Model):
+    id = models.UUIDField(
+            primary_key=True,
+            default=uuid.uuid4,
+            editable=False,
+    )
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="project_folder_templates",
+    )
+
+    name = models.CharField(max_length=255)
+
+    description = models.TextField(
+        blank=True,
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_folder_templates",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+
+        constraints = [
+            models.UniqueConstraint(
+                models.functions.Lower("name"),
+                "company",
+                name="unique_folder_template_name_per_company",
+            ),
+        ]
+
+    @property
+    def is_system_template(self):
+        return self.company_id is None
+
+    def __str__(self):
+        return self.name
+
+
+class ProjectFolderTemplateItem(models.Model):
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False,
+    )
+
+    template = models.ForeignKey(
+        ProjectFolderTemplate,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+
+    parent = models.ForeignKey(
+        "self",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="children",
+    )
+
+    name = models.CharField(max_length=255)
+
+    position = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["position", "name"]
+
+        constraints = [
+            models.UniqueConstraint(
+                models.functions.Lower("name"),
+                "template",
+                condition=models.Q(parent__isnull=True),
+                name="unique_template_root_folder_name",
+            ),
+            models.UniqueConstraint(
+                models.functions.Lower("name"),
+                "template",
+                "parent",
+                condition=models.Q(parent__isnull=False),
+                name="unique_template_nested_folder_name",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
