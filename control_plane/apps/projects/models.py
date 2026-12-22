@@ -242,10 +242,19 @@ class ProjectFolderTemplate(models.Model):
         ordering = ["name"]
 
         constraints = [
+            # Company templates: unique name within each company.
             models.UniqueConstraint(
                 models.functions.Lower("name"),
                 "company",
-                name="unique_folder_template_name_per_company",
+                condition=models.Q(company__isnull=False),
+                name="unique_company_folder_template_name",
+            ),
+
+            # System templates: unique name across all system templates.
+            models.UniqueConstraint(
+                models.functions.Lower("name"),
+                condition=models.Q(company__isnull=True),
+                name="unique_system_folder_template_name",
             ),
         ]
 

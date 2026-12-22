@@ -8,7 +8,9 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.http import FileResponse
 
-from rest_framework import generics
+from rest_framework import generics, serializers
+from rest_framework.views import APIView
+
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -65,6 +67,26 @@ def get_accessible_templates(user):
 # ==========================================
 # Existing project views
 # ==========================================
+
+class ProjectFileBulkMoveSerializer(serializers.Serializer):
+    file_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        allow_empty=False,
+    )
+
+    folder = serializers.UUIDField(
+        required=True,
+        allow_null=True,
+    )
+
+    def validate_file_ids(self, value):
+        if len(value) != len(set(value)):
+            raise serializers.ValidationError(
+                "Duplicate file IDs are not allowed."
+            )
+
+        return value
+
 
 class ProjectListCreateView(generics.ListCreateAPIView):
 
@@ -178,8 +200,15 @@ class ProjectFolderListCreateView(generics.ListCreateAPIView):
         project = self.get_project()
 
         return (
-            ProjectFolder.objects.filter(project=project)
-            .select_related("project", "parent", "created_by")
+            ProjectFolder.objects.filter(
+                project=project,
+                parent__isnull=True,
+            )
+            .select_related(
+                "project",
+                "parent",
+                "created_by",
+            )
         )
 
     def get_serializer_context(self):
@@ -214,6 +243,37 @@ class ProjectFolderListCreateView(generics.ListCreateAPIView):
             },
             ip_address=get_client_ip(self.request),
         )
+
+    def list(self, request, *args, **kwargs):
+        project = self.get_project()
+
+        # Retrieve every folder belonging to this project in one query.
+        folders = list(
+            ProjectFolder.objects.filter(project=project)
+            .select_related("created_by")
+            .order_by("name")
+        )
+
+        # Organize folders by their parent ID.
+        children_by_parent = {}
+
+        for folder in folders:
+            children_by_parent.setdefault(folder.parent_id, []).append(folder)
+
+        # Only root folders are returned at the top level.
+        root_folders = children_by_parent.get(None, [])
+
+        serializer = self.get_serializer(
+            root_folders,
+            many=True,
+            context={
+                **self.get_serializer_context(),
+                "folder_children": children_by_parent,
+            },
+        )
+        return Response(serializer.data)
+
+
 
 class ProjectFolderDetailView(generics.RetrieveUpdateDestroyAPIView):
 
@@ -311,12 +371,23 @@ class ProjectFileListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         project = self.get_project()
 
-        return (
-            ProjectFile.objects.filter(
-                project=project
-            )
-            .select_related("project", "uploaded_by")
+        queryset = ProjectFile.objects.filter(
+            project=project
+        ).select_related(
+            "project",
+            "folder",
+            "uploaded_by",
         )
+
+        folder_id = self.request.query_params.get("folder")
+
+        if folder_id == "root":
+            queryset = queryset.filter(folder__isnull=True)
+
+        elif folder_id:
+            queryset = queryset.filter(folder_id=folder_id)
+
+        return queryset
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -339,6 +410,108 @@ class ProjectFileListCreateView(generics.ListCreateAPIView):
             uploaded_by=self.request.user,
             original_name=uploaded_file.name,
         )
+
+
+class ProjectFileBulkMoveView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get_project(self):
+        return get_object_or_404(
+            Project.objects.filter(
+                workspace__company__memberships__user=self.request.user
+            ),
+            pk=self.kwargs["project_id"],
+        )
+
+    @transaction.atomic
+    def post(self, request, project_id):
+
+        project = self.get_project()
+
+        # Validate request data.
+        serializer = ProjectFileBulkMoveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        file_ids = serializer.validated_data["file_ids"]
+        folder_id = serializer.validated_data["folder"]
+
+        # Retrieve selected files belonging to this project only.
+        files = ProjectFile.objects.filter(
+            project=project,
+            id__in=file_ids,
+        )
+
+        # Reject the entire operation if even one file is inaccessible.
+        if files.count() != len(file_ids):
+            raise ValidationError({
+                "file_ids": (
+                    "One or more files do not exist in this project."
+                )
+            })
+
+        # Validate destination folder.
+        destination_folder = None
+
+        if folder_id is not None:
+            destination_folder = ProjectFolder.objects.filter(
+                project=project,
+                id=folder_id,
+            ).first()
+
+            if destination_folder is None:
+                raise ValidationError({
+                    "folder": "Destination folder does not exist in this project."
+                })
+
+        # Identify files that actually need to move.
+        if destination_folder is None:
+            files_to_move = files.exclude(folder__isnull=True)
+        else:
+            files_to_move = files.exclude(
+                folder_id=destination_folder.id
+            )
+
+        moved_file_ids = list(
+            files_to_move.values_list("id", flat=True)
+        )
+
+        # Update database references only.
+        # The physical Silo objects are not touched.
+        moved_count = files_to_move.update(
+            folder=destination_folder
+        )
+
+        # Record one audit event for the bulk operation.
+        if moved_count:
+            record_audit_event(
+                actor=request.user,
+                company=project.workspace.company,
+                event_type="project.files.bulk_moved",
+                description=(
+                    f"{moved_count} files were moved "
+                    f"in project '{project.name}'."
+                ),
+                metadata={
+                    "project_id": str(project.id),
+                    "file_ids": [
+                        str(file_id) for file_id in moved_file_ids
+                    ],
+                    "moved_count": moved_count,
+                    "destination_folder_id": (
+                        str(destination_folder.id)
+                        if destination_folder else None
+                    ),
+                },
+                ip_address=get_client_ip(request),
+            )
+
+        return Response({
+            "moved_count": moved_count,
+            "file_ids": [
+                str(file_id) for file_id in moved_file_ids
+            ],
+        })
 
 
 class ProjectFileDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -481,8 +654,8 @@ class ProjectFileDeleteView(generics.GenericAPIView):
         return Response(status=204)
 
 
-class ProjectFolderTemplateListCreateView(generics.ListCreateAPIView):
 
+class ProjectFolderTemplateListCreateView(generics.ListCreateAPIView):
     serializer_class = ProjectFolderTemplateSerializer
     permission_classes = [IsAuthenticated]
 
@@ -494,6 +667,7 @@ class ProjectFolderTemplateListCreateView(generics.ListCreateAPIView):
             "created_by",
         )
 
+    @transaction.atomic
     def perform_create(self, serializer):
         company_id = self.request.data.get("company")
 
@@ -517,9 +691,24 @@ class ProjectFolderTemplateListCreateView(generics.ListCreateAPIView):
             pk=company_id,
         )
 
-        serializer.save(
+        template = serializer.save(
             company=company,
             created_by=self.request.user,
+        )
+
+        record_audit_event(
+            actor=self.request.user,
+            company=company,
+            event_type="project.folder_template.created",
+            description=(
+                f"Folder template '{template.name}' was created."
+            ),
+            metadata={
+                "template_id": str(template.id),
+                "template_name": template.name,
+                "description": template.description,
+            },
+            ip_address=get_client_ip(self.request),
         )
 
 
@@ -541,9 +730,11 @@ class ProjectFolderTemplateDetailView(
         )
 
     def check_template_management_permission(self):
+        template = self.get_object()
+
         if not can_manage_company_templates(
                 self.request.user,
-                self.get_object().company_id,
+                template.company_id,
         ):
             from rest_framework.exceptions import PermissionDenied
 
@@ -551,10 +742,35 @@ class ProjectFolderTemplateDetailView(
                 "Only company owners and admins can manage this template."
             )
 
-    def perform_update(self, serializer):
-        self.check_template_management_permission()
-        serializer.save()
+        return template
 
+    @transaction.atomic
+    def perform_update(self, serializer):
+        template = self.check_template_management_permission()
+
+        old_name = template.name
+        old_description = template.description
+
+        template = serializer.save()
+
+        record_audit_event(
+            actor=self.request.user,
+            company=template.company,
+            event_type="project.folder_template.updated",
+            description=(
+                f"Folder template '{template.name}' was updated."
+            ),
+            metadata={
+                "template_id": str(template.id),
+                "old_name": old_name,
+                "new_name": template.name,
+                "old_description": old_description,
+                "new_description": template.description,
+            },
+            ip_address=get_client_ip(self.request),
+        )
+
+    @transaction.atomic
     def perform_destroy(self, instance):
         if not can_manage_company_templates(
                 self.request.user,
@@ -565,7 +781,27 @@ class ProjectFolderTemplateDetailView(
             raise PermissionDenied(
                 "Only company owners and admins can delete this template."
             )
+
+        template_id = str(instance.id)
+        template_name = instance.name
+        company = instance.company
+
+        record_audit_event(
+            actor=self.request.user,
+            company=company,
+            event_type="project.folder_template.deleted",
+            description=(
+                f"Folder template '{template_name}' was deleted."
+            ),
+            metadata={
+                "template_id": template_id,
+                "template_name": template_name,
+            },
+            ip_address=get_client_ip(self.request),
+        )
+
         instance.delete()
+
 
 
 class ProjectFolderTemplateItemListCreateView(
@@ -584,7 +820,6 @@ class ProjectFolderTemplateItemListCreateView(
     def get_queryset(self):
         template = self.get_template()
 
-        # Return root folders; children are serialized recursively.
         return template.items.filter(
             parent__isnull=True
         ).prefetch_related("children")
@@ -594,6 +829,7 @@ class ProjectFolderTemplateItemListCreateView(
         context["template"] = self.get_template()
         return context
 
+    @transaction.atomic
     def perform_create(self, serializer):
         template = self.get_template()
 
@@ -607,7 +843,28 @@ class ProjectFolderTemplateItemListCreateView(
                 "Only company owners and admins can manage template folders."
             )
 
-        serializer.save(template=template)
+        item = serializer.save(template=template)
+
+        record_audit_event(
+            actor=self.request.user,
+            company=template.company,
+            event_type="project.folder_template.item.created",
+            description=(
+                f"Folder '{item.name}' was created "
+                f"in template '{template.name}'."
+            ),
+            metadata={
+                "template_id": str(template.id),
+                "template_name": template.name,
+                "item_id": str(item.id),
+                "item_name": item.name,
+                "parent_id": (
+                    str(item.parent_id) if item.parent_id else None
+                ),
+                "position": item.position,
+            },
+            ip_address=get_client_ip(self.request),
+        )
 
 
 class ProjectFolderTemplateItemDetailView(
@@ -649,10 +906,72 @@ class ProjectFolderTemplateItemDetailView(
                 "Only company owners and admins can manage template folders."
             )
 
-    def perform_update(self, serializer):
-        self.check_management_permission()
-        serializer.save()
+        return template
 
+    @transaction.atomic
+    def perform_update(self, serializer):
+        template = self.check_management_permission()
+
+        item = serializer.instance
+
+        old_name = item.name
+        old_parent_id = (
+            str(item.parent_id) if item.parent_id else None
+        )
+        old_position = item.position
+
+        item = serializer.save()
+
+        record_audit_event(
+            actor=self.request.user,
+            company=template.company,
+            event_type="project.folder_template.item.updated",
+            description=(
+                f"Folder '{item.name}' was updated "
+                f"in template '{template.name}'."
+            ),
+            metadata={
+                "template_id": str(template.id),
+                "template_name": template.name,
+                "item_id": str(item.id),
+                "old_name": old_name,
+                "new_name": item.name,
+                "old_parent_id": old_parent_id,
+                "new_parent_id": (
+                    str(item.parent_id) if item.parent_id else None
+                ),
+                "old_position": old_position,
+                "new_position": item.position,
+            },
+            ip_address=get_client_ip(self.request),
+        )
+
+    @transaction.atomic
     def perform_destroy(self, instance):
-        self.check_management_permission()
+        template = self.check_management_permission()
+
+        item_id = str(instance.id)
+        item_name = instance.name
+        parent_id = (
+            str(instance.parent_id) if instance.parent_id else None
+        )
+
+        record_audit_event(
+            actor=self.request.user,
+            company=template.company,
+            event_type="project.folder_template.item.deleted",
+            description=(
+                f"Folder '{item_name}' was deleted "
+                f"from template '{template.name}'."
+            ),
+            metadata={
+                "template_id": str(template.id),
+                "template_name": template.name,
+                "item_id": item_id,
+                "item_name": item_name,
+                "parent_id": parent_id,
+            },
+            ip_address=get_client_ip(self.request),
+        )
+
         instance.delete()

@@ -1,4 +1,4 @@
-
+from django.db.models import Q
 from rest_framework import serializers
 
 from .models import (
@@ -8,13 +8,24 @@ from .models import (
     ProjectFolderTemplate,
     ProjectFolderTemplateItem,
 )
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+
 from ..workspaces.models import Workspace
+from ..companies.models import Company
 
 
 class ProjectSerializer(serializers.ModelSerializer):
 
     workspace = serializers.PrimaryKeyRelatedField(
         queryset=Workspace.objects.none()
+    )
+
+    folder_template = serializers.PrimaryKeyRelatedField(
+        queryset=ProjectFolderTemplate.objects.none(),
+        required=False,
+        allow_null=True,
+        write_only=True,
     )
 
     company_name = serializers.CharField(
@@ -37,11 +48,36 @@ class ProjectSerializer(serializers.ModelSerializer):
                 company__memberships__user=request.user
             ).distinct()
 
+        self.fields["folder_template"].queryset = (
+            ProjectFolderTemplate.objects.filter(
+                Q(company__isnull=True)
+                | Q(company__memberships__user=request.user)
+            ).distinct()
+        )
+
         # A project cannot be moved to another workspace after creation.
         if self.instance is not None:
             self.fields["workspace"].read_only = True
 
     def validate(self, attrs):
+        folder_template = attrs.get("folder_template")
+
+        if self.instance and "folder_template" in attrs:
+            raise serializers.ValidationError({
+                "folder_template": "A folder template can only be selected when creating a project."
+            })
+
+        if folder_template:
+            workspace = attrs.get("workspace")
+
+            if workspace and folder_template.company_id not in (
+                    None,
+                    workspace.company_id,
+            ):
+                raise serializers.ValidationError({
+                    "folder_template": "This template does not belong to the selected company."
+                })
+
         name = attrs.get(
             "name",
             self.instance.name if self.instance else None,
@@ -68,11 +104,49 @@ class ProjectSerializer(serializers.ModelSerializer):
 
         return attrs
 
+    def create(self, validated_data):
+        folder_template = validated_data.pop("folder_template", None)
+
+        project = Project.objects.create(**validated_data)
+
+        if folder_template:
+            created_by = validated_data["created_by"]
+
+            def copy_folder_items(items, parent=None):
+                for item in items:
+                    folder = ProjectFolder.objects.create(
+                        project=project,
+                        parent=parent,
+                        name=item.name,
+                        created_by=created_by,
+                    )
+
+                    children = item.children.all().order_by(
+                        "position",
+                        "name",
+                    )
+
+                    copy_folder_items(
+                        children,
+                        parent=folder,
+                    )
+
+            root_items = folder_template.items.filter(
+                parent__isnull=True,
+            ).order_by(
+                "position",
+                "name",
+            )
+
+            copy_folder_items(root_items)
+        return project
+
     class Meta:
         model = Project
         fields = [
             "id",
             "workspace",
+            "folder_template",
             "company_name",
             "name",
             "description",
@@ -99,6 +173,8 @@ class ProjectFolderSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    children = serializers.SerializerMethodField()
+
     parent = serializers.PrimaryKeyRelatedField(
         queryset=ProjectFolder.objects.none(),
         required=False,
@@ -114,6 +190,7 @@ class ProjectFolderSerializer(serializers.ModelSerializer):
             "name",
             "created_by",
             "created_by_email",
+            "children",
             "created_at",
             "updated_at",
         ]
@@ -123,6 +200,7 @@ class ProjectFolderSerializer(serializers.ModelSerializer):
             "project",
             "created_by",
             "created_by_email",
+            "children",
             "created_at",
             "updated_at",
         ]
@@ -136,6 +214,19 @@ class ProjectFolderSerializer(serializers.ModelSerializer):
             self.fields["parent"].queryset = ProjectFolder.objects.filter(
                 project=project
             )
+
+
+    def get_children(self, obj):
+        children_by_parent = self.context.get("folder_children", {})
+
+        children = children_by_parent.get(obj.id, [])
+
+        return ProjectFolderSerializer(
+            children,
+            many=True,
+            context=self.context,
+        ).data
+
 
     def validate_name(self, value):
         value = value.strip()
@@ -455,4 +546,39 @@ class ProjectFolderTemplateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 "Template name cannot be empty."
             )
+
+        # Determine the company scope.
+        if self.instance:
+            company_id = self.instance.company_id
+        else:
+            company_id = self.initial_data.get("company")
+
+        if company_id:
+            # Convert and validate the incoming company ID.
+            try:
+                company_id = Company._meta.pk.to_python(company_id)
+            except (ValueError, TypeError, DjangoValidationError):
+                raise serializers.ValidationError(
+                    "Invalid company."
+                )
+
+            existing = ProjectFolderTemplate.objects.filter(
+                company_id=company_id,
+                name__iexact=value,
+            )
+        else:
+            # System templates have no company.
+            existing = ProjectFolderTemplate.objects.filter(
+                company__isnull=True,
+                name__iexact=value,
+            )
+
+        if self.instance:
+            existing = existing.exclude(pk=self.instance.pk)
+
+        if existing.exists():
+            raise serializers.ValidationError(
+                "A template with this name already exists."
+            )
+
         return value

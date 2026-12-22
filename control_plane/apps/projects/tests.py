@@ -17,6 +17,9 @@ from ..projects.models import (
     ProjectFolderTemplateItem,
 )
 
+from unittest.mock import patch
+from ..audit.models import AuditEvent
+
 
 class ProjectAPITests(APITestCase):
 
@@ -116,6 +119,211 @@ class ProjectAPITests(APITestCase):
 
         self.assertEqual(project.workspace, self.workspace_a)
         self.assertEqual(project.created_by, self.user_a)
+
+
+    def create_template_with_hierarchy(self, company=None):
+        template = ProjectFolderTemplate.objects.create(
+            company=company or self.company_a,
+            name="Mechanical Engineering",
+            created_by=self.user_a,
+        )
+
+        cad = ProjectFolderTemplateItem.objects.create(
+            template=template,
+            name="CAD",
+            position=1,
+        )
+
+        ProjectFolderTemplateItem.objects.create(
+            template=template,
+            parent=cad,
+            name="Assemblies",
+            position=1,
+        )
+
+        ProjectFolderTemplateItem.objects.create(
+            template=template,
+            parent=cad,
+            name="Parts",
+            position=2,
+        )
+
+        ProjectFolderTemplateItem.objects.create(
+            template=template,
+            name="Documents",
+            position=2,
+        )
+
+        return template
+
+    def test_project_without_template_has_no_folders(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.list_url,
+            {
+                "workspace": str(self.workspace_a.id),
+                "name": "Empty Project",
+                "description": "Project without a template",
+                "folder_template": None,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        project = Project.objects.get(name="Empty Project")
+
+        self.assertEqual(
+            ProjectFolder.objects.filter(project=project).count(),
+            0,
+        )
+
+    def test_project_creation_copies_template_hierarchy(self):
+        template = self.create_template_with_hierarchy()
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.list_url,
+            {
+                "workspace": str(self.workspace_a.id),
+                "name": "Template Project",
+                "folder_template": str(template.id),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        project = Project.objects.get(name="Template Project")
+
+        folders = ProjectFolder.objects.filter(project=project)
+
+        self.assertEqual(folders.count(), 4)
+
+        cad = folders.get(name="CAD")
+        documents = folders.get(name="Documents")
+
+        self.assertIsNone(cad.parent)
+        self.assertIsNone(documents.parent)
+
+        self.assertTrue(
+            folders.filter(
+                name="Assemblies",
+                parent=cad,
+            ).exists()
+        )
+
+        self.assertTrue(
+            folders.filter(
+                name="Parts",
+                parent=cad,
+            ).exists()
+        )
+
+        for folder in folders:
+            self.assertEqual(folder.created_by, self.user_a)
+
+    def test_copied_folders_belong_to_new_project(self):
+        template = self.create_template_with_hierarchy()
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.list_url,
+            {
+                "workspace": str(self.workspace_a.id),
+                "name": "Independent Project",
+                "folder_template": str(template.id),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        project = Project.objects.get(name="Independent Project")
+
+        copied_folders = ProjectFolder.objects.filter(
+            project=project
+        )
+
+        self.assertEqual(copied_folders.count(), 4)
+
+        self.assertFalse(
+            ProjectFolder.objects.filter(
+                project=project,
+                pk__in=template.items.values_list("id", flat=True),
+            ).exists()
+        )
+
+        # Deleting the original template must not affect copied folders.
+        template.delete()
+
+        self.assertEqual(
+            ProjectFolder.objects.filter(project=project).count(),
+            4,
+        )
+
+    def test_user_cannot_apply_another_company_template(self):
+        template = self.create_template_with_hierarchy(
+            company=self.company_b,
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.list_url,
+            {
+                "workspace": str(self.workspace_a.id),
+                "name": "Unauthorized Template Project",
+                "folder_template": str(template.id),
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.assertFalse(
+            Project.objects.filter(
+                name="Unauthorized Template Project"
+            ).exists()
+        )
+
+    def test_failed_folder_copy_rolls_back_project_and_audit_event(self):
+        template = self.create_template_with_hierarchy()
+
+        self.client.force_authenticate(user=self.user_a)
+
+        with patch(
+                "apps.projects.serializers.ProjectFolder.objects.create",
+                side_effect=RuntimeError("Simulated folder creation failure"),
+        ):
+            with self.assertRaises(RuntimeError):
+                self.client.post(
+                    self.list_url,
+                    {
+                        "workspace": str(self.workspace_a.id),
+                        "name": "Rollback Project",
+                        "folder_template": str(template.id),
+                    },
+                    format="json",
+                )
+
+        self.assertFalse(
+            Project.objects.filter(name="Rollback Project").exists()
+        )
+
+        self.assertFalse(
+            AuditEvent.objects.filter(
+                event_type="project.created",
+                metadata__project_name="Rollback Project",
+            ).exists()
+        )
+
 
     def test_user_cannot_create_project_in_another_company_workspace(self):
         self.client.force_authenticate(user=self.user_a)
@@ -363,6 +571,27 @@ class ProjectFileAPITests(APITestCase):
             kwargs={"project_id": project.id, "file_id": file_record.id},
         )
 
+    def upload_test_file(self, project_url, filename):
+        response = self.client.post(
+            project_url,
+            {
+                "file": self.make_file(filename),
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        file_record = ProjectFile.objects.get(id=response.data["id"])
+        self.uploaded_storage_names.append(file_record.file.name)
+
+        return file_record
+
+    def bulk_move_url(self, project):
+        return reverse(
+            "project-file-bulk-move",
+            kwargs={"project_id": project.id},
+        )
+
     def test_authenticated_user_can_upload_file(self):
         self.client.force_authenticate(user=self.user_a)
 
@@ -412,6 +641,103 @@ class ProjectFileAPITests(APITestCase):
             response.data[0]["original_name"],
             "assembly.step",
         )
+
+    def test_user_can_list_all_project_files_regardless_of_folder(self):
+        folder = self.create_folder(
+            self.project_a, self.user_a, "CAD"
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        for file_data in [
+            {"file": self.make_file("root.step")},
+            {"file": self.make_file("cad.step"), "folder": str(folder.id)},
+        ]:
+            response = self.client.post(
+                self.url_a,
+                file_data,
+                format="multipart",
+            )
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        records = ProjectFile.objects.filter(project=self.project_a)
+        self.uploaded_storage_names.extend(
+            records.values_list("file", flat=True)
+        )
+
+        response = self.client.get(self.url_a)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 2)
+
+    def test_user_can_list_only_root_project_files(self):
+        folder = self.create_folder(
+            self.project_a, self.user_a, "CAD"
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        for file_data in [
+            {"file": self.make_file("root.step")},
+            {"file": self.make_file("cad.step"), "folder": str(folder.id)},
+        ]:
+            response = self.client.post(
+                self.url_a,
+                file_data,
+                format="multipart",
+            )
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        records = ProjectFile.objects.filter(project=self.project_a)
+        self.uploaded_storage_names.extend(
+            records.values_list("file", flat=True)
+        )
+
+        response = self.client.get(
+            self.url_a,
+            {"folder": "root"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["original_name"], "root.step")
+        self.assertIsNone(response.data[0]["folder"])
+
+    def test_user_can_filter_project_files_by_folder(self):
+        folder_a = self.create_folder(
+            self.project_a, self.user_a, "CAD"
+            )
+        folder_b = self.create_folder(
+            self.project_a, self.user_a, "Documents"
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        for file_data in [
+            {"file": self.make_file("assembly.step"), "folder": str(folder_a.id)},
+            {"file": self.make_file("drawing.pdf"), "folder": str(folder_b.id)},
+        ]:
+            response = self.client.post(
+                self.url_a,
+                file_data,
+                format="multipart",
+            )
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        records = ProjectFile.objects.filter(project=self.project_a)
+        self.uploaded_storage_names.extend(
+            records.values_list("file", flat=True)
+        )
+
+        response = self.client.get(
+            self.url_a,
+            {"folder": str(folder_a.id)},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["original_name"], "assembly.step")
+        self.assertEqual(response.data[0]["folder"], folder_a.id)
 
     def test_user_cannot_list_another_company_files(self):
         self.client.force_authenticate(user=self.user_a)
@@ -853,6 +1179,214 @@ class ProjectFileAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
 
+    def test_user_can_bulk_move_files_into_folder(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        folder = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "Assemblies",
+        )
+
+        file_a = self.upload_test_file(self.url_a, "part_a.step")
+        file_b = self.upload_test_file(self.url_a, "part_b.step")
+
+        response = self.client.post(
+            self.bulk_move_url(self.project_a),
+            {
+                "file_ids": [str(file_a.id), str(file_b.id)],
+                "folder": str(folder.id),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["moved_count"], 2)
+        self.assertEqual(
+            set(response.data["file_ids"]),
+            {str(file_a.id), str(file_b.id)},
+        )
+
+        file_a.refresh_from_db()
+        file_b.refresh_from_db()
+
+        self.assertEqual(file_a.folder, folder)
+        self.assertEqual(file_b.folder, folder)
+
+
+    def test_user_can_bulk_move_files_to_project_root(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        folder = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "Temporary",
+        )
+
+        file_a = self.upload_test_file(self.url_a, "part_a.step")
+        file_b = self.upload_test_file(self.url_a, "part_b.step")
+
+        file_a.folder = folder
+        file_b.folder = folder
+
+        file_a.save(update_fields=["folder"])
+        file_b.save(update_fields=["folder"])
+
+        response = self.client.post(
+            self.bulk_move_url(self.project_a),
+            {
+                "file_ids": [str(file_a.id), str(file_b.id)],
+                "folder": None,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["moved_count"], 2)
+
+        file_a.refresh_from_db()
+        file_b.refresh_from_db()
+
+        self.assertIsNone(file_a.folder)
+        self.assertIsNone(file_b.folder)
+
+
+    def test_user_cannot_bulk_move_files_into_another_projects_folder(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        file_a = self.upload_test_file(self.url_a, "part_a.step")
+
+        foreign_folder = self.create_folder(
+            self.project_b,
+            self.user_b,
+            "Foreign folder",
+        )
+
+        response = self.client.post(
+            self.bulk_move_url(self.project_a),
+            {
+                "file_ids": [str(file_a.id)],
+                "folder": str(foreign_folder.id),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        file_a.refresh_from_db()
+        self.assertIsNone(file_a.folder)
+
+
+    def test_bulk_move_rejects_files_from_another_project_without_partial_move(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        folder = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "Assemblies",
+        )
+
+        own_file = self.upload_test_file(self.url_a, "own_part.step")
+
+        self.client.force_authenticate(user=self.user_b)
+        foreign_file = self.upload_test_file(self.url_b, "foreign_part.step")
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.bulk_move_url(self.project_a),
+            {
+                "file_ids": [
+                    str(own_file.id),
+                    str(foreign_file.id),
+                ],
+                "folder": str(folder.id),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        own_file.refresh_from_db()
+        foreign_file.refresh_from_db()
+
+        self.assertIsNone(own_file.folder)
+        self.assertIsNone(foreign_file.folder)
+
+
+    def test_bulk_move_preserves_silo_objects(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        folder = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "Assemblies",
+        )
+
+        file_a = self.upload_test_file(self.url_a, "part_a.step")
+        file_b = self.upload_test_file(self.url_a, "part_b.step")
+
+        original_names = {
+            file_a.id: file_a.file.name,
+            file_b.id: file_b.file.name,
+        }
+
+        original_contents = {
+            file_a.id: file_a.file.open("rb").read(),
+            file_b.id: file_b.file.open("rb").read(),
+        }
+
+        response = self.client.post(
+            self.bulk_move_url(self.project_a),
+            {
+                "file_ids": [str(file_a.id), str(file_b.id)],
+                "folder": str(folder.id),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        for file_record in [file_a, file_b]:
+            file_record.refresh_from_db()
+
+            self.assertEqual(
+                file_record.file.name,
+                original_names[file_record.id],
+            )
+
+            with file_record.file.open("rb") as stored_file:
+                self.assertEqual(
+                    stored_file.read(),
+                    original_contents[file_record.id],
+                )
+
+
+    def test_unauthenticated_user_cannot_bulk_move_files(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        file_a = self.upload_test_file(self.url_a, "part_a.step")
+
+        self.client.force_authenticate(user=None)
+
+        response = self.client.post(
+            self.bulk_move_url(self.project_a),
+            {
+                "file_ids": [str(file_a.id)],
+                "folder": None,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+
+        file_a.refresh_from_db()
+        self.assertIsNone(file_a.folder)
+
+
 class ProjectFolderAPITests(APITestCase):
 
     def folder_detail_url(self, folder):
@@ -1003,6 +1537,139 @@ class ProjectFolderAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(response.data), 1)
         self.assertEqual(response.data[0]["name"], "01_Design")
+
+
+    def test_folder_list_returns_only_root_folders(self):
+        root = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "CAD",
+        )
+
+        child = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "Assemblies",
+            parent=root,
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.get(self.url_a)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        # Only root folders should appear at the top level.
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["name"], "CAD")
+
+        # The child must be nested inside its parent.
+        children = response.data[0]["children"]
+
+        self.assertEqual(len(children), 1)
+        self.assertEqual(children[0]["name"], "Assemblies")
+        self.assertEqual(children[0]["id"], str(child.id))
+
+    def test_folder_list_returns_nested_hierarchy(self):
+        cad = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "CAD",
+        )
+
+        assemblies = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "Assemblies",
+            parent=cad,
+        )
+
+        engine = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "Engine",
+            parent=assemblies,
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.get(self.url_a)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+        # Root level
+        cad_data = response.data[0]
+        self.assertEqual(cad_data["name"], "CAD")
+
+        # Second level
+        self.assertEqual(len(cad_data["children"]), 1)
+
+        assemblies_data = cad_data["children"][0]
+        self.assertEqual(assemblies_data["name"], "Assemblies")
+        self.assertEqual(
+            assemblies_data["id"],
+            str(assemblies.id),
+        )
+
+        # Third level
+        self.assertEqual(len(assemblies_data["children"]), 1)
+
+        engine_data = assemblies_data["children"][0]
+        self.assertEqual(engine_data["name"], "Engine")
+        self.assertEqual(engine_data["id"], str(engine.id))
+
+    def test_folder_list_returns_empty_children_for_leaf_folders(self):
+        self.create_folder(
+            self.project_a,
+            self.user_a,
+            "Documents",
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.get(self.url_a)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+
+        self.assertEqual(
+            response.data[0]["name"],
+            "Documents",
+        )
+
+        self.assertEqual(
+            response.data[0]["children"],
+            [],
+        )
+
+    def test_folder_tree_does_not_include_other_projects_folders(self):
+        self.create_folder(
+            self.project_a,
+            self.user_a,
+            "My CAD",
+        )
+
+        self.create_folder(
+            self.project_b,
+            self.user_b,
+            "Private CAD",
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.get(self.url_a)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        returned_names = [
+            folder["name"]
+            for folder in response.data
+        ]
+
+        self.assertIn("My CAD", returned_names)
+        self.assertNotIn("Private CAD", returned_names)
+
 
     def test_user_cannot_list_another_company_folders(self):
         self.create_folder(
@@ -1434,6 +2101,81 @@ class ProjectFolderAPITests(APITestCase):
                 pk__in=[parent.pk, child.pk, grandchild.pk]
             ).exists()
         )
+
+    def test_deleting_folder_preserves_files_and_moves_them_to_root(self):
+        # Create a three-level folder hierarchy.
+        parent = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "Design",
+        )
+
+        child = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "CAD",
+            parent=parent,
+        )
+
+        grandchild = self.create_folder(
+            self.project_a,
+            self.user_a,
+            "Versions",
+            parent=child,
+        )
+
+        # Upload one file into each folder.
+        parent_file = self.upload_file(parent, "design.pdf")
+        child_file = self.upload_file(child, "assembly.step")
+        grandchild_file = self.upload_file(grandchild, "assembly_v2.step")
+
+        # Remember storage keys before deleting folders.
+        storage_names = [
+            parent_file.file.name,
+            child_file.file.name,
+            grandchild_file.file.name,
+        ]
+
+        self.client.force_authenticate(user=self.user_a)
+
+        # Delete the top-level folder.
+        response = self.client.delete(
+            self.folder_detail_url(parent)
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+
+        # All three folders should be deleted.
+        self.assertFalse(
+            ProjectFolder.objects.filter(
+                pk__in=[parent.pk, child.pk, grandchild.pk]
+            ).exists()
+        )
+
+        # All three files must still exist in the database.
+        files = ProjectFile.objects.filter(
+            project=self.project_a
+        )
+
+        self.assertEqual(files.count(), 3)
+
+        # Every surviving file must now belong to the project root.
+        self.assertFalse(
+            files.exclude(folder__isnull=True).exists()
+        )
+
+        # The actual objects in Silo must remain untouched.
+        for storage_name in storage_names:
+            self.assertTrue(default_storage.exists(storage_name))
+
+            with default_storage.open(storage_name, "rb") as stored:
+                self.assertEqual(
+                    stored.read(),
+                    b"Test CAD file content",
+                )
 
     def test_deleting_folder_preserves_files_and_moves_them_to_root(self):
         folder = self.create_folder(
@@ -2110,3 +2852,180 @@ class ProjectFolderTemplateAPITests(APITestCase):
             response.status_code,
             status.HTTP_401_UNAUTHORIZED,
         )
+
+    # --------------------------------------------------
+    # Audit event tests
+    # --------------------------------------------------
+
+    def test_creating_template_records_audit_event(self):
+        response = self.client.post(
+            self.list_url,
+            {
+                "company": str(self.company_a.id),
+                "name": "Audited Template",
+                "description": "Template audit test",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        event = AuditEvent.objects.get(
+            event_type="project.folder_template.created",
+            company=self.company_a,
+        )
+
+        self.assertEqual(event.actor, self.owner)
+        self.assertEqual(event.metadata["template_name"], "Audited Template")
+
+
+    def test_updating_template_records_audit_event(self):
+        template = self.create_template(name="Original Template")
+
+        response = self.client.patch(
+            self.template_detail_url(template),
+            {"name": "Updated Template"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        event = AuditEvent.objects.get(
+            event_type="project.folder_template.updated",
+            company=self.company_a,
+        )
+
+        self.assertEqual(event.actor, self.owner)
+        self.assertEqual(event.metadata["old_name"], "Original Template")
+        self.assertEqual(event.metadata["new_name"], "Updated Template")
+
+
+    def test_deleting_template_records_audit_event(self):
+        template = self.create_template(name="Template To Delete")
+
+        response = self.client.delete(
+            self.template_detail_url(template)
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+
+        event = AuditEvent.objects.get(
+            event_type="project.folder_template.deleted",
+            company=self.company_a,
+        )
+
+        self.assertEqual(event.actor, self.owner)
+        self.assertEqual(
+            event.metadata["template_name"],
+            "Template To Delete",
+        )
+
+
+    def test_creating_template_item_records_audit_event(self):
+        template = self.create_template()
+
+        response = self.client.post(
+            self.item_list_url(template),
+            {
+                "name": "CAD",
+                "position": 1,
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        event = AuditEvent.objects.get(
+            event_type="project.folder_template.item.created",
+            company=self.company_a,
+        )
+
+        self.assertEqual(event.actor, self.owner)
+        self.assertEqual(event.metadata["item_name"], "CAD")
+        self.assertEqual(
+            event.metadata["template_id"],
+            str(template.id),
+        )
+
+
+    def test_updating_template_item_records_audit_event(self):
+        template = self.create_template()
+
+        item = ProjectFolderTemplateItem.objects.create(
+            template=template,
+            name="CAD",
+        )
+
+        response = self.client.patch(
+            self.item_detail_url(template, item),
+            {"name": "CAD Models"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        event = AuditEvent.objects.get(
+            event_type="project.folder_template.item.updated",
+            company=self.company_a,
+        )
+
+        self.assertEqual(event.actor, self.owner)
+        self.assertEqual(event.metadata["old_name"], "CAD")
+        self.assertEqual(event.metadata["new_name"], "CAD Models")
+
+
+    def test_deleting_template_item_records_audit_event(self):
+        template = self.create_template()
+
+        item = ProjectFolderTemplateItem.objects.create(
+            template=template,
+            name="CAD",
+        )
+
+        response = self.client.delete(
+            self.item_detail_url(template, item)
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+
+        event = AuditEvent.objects.get(
+            event_type="project.folder_template.item.deleted",
+            company=self.company_a,
+        )
+
+        self.assertEqual(event.actor, self.owner)
+        self.assertEqual(event.metadata["item_name"], "CAD")
+
+
+    def test_unauthorized_template_operation_does_not_record_audit_event(self):
+        template = self.create_template()
+
+        self.client.force_authenticate(user=self.member)
+
+        initial_count = AuditEvent.objects.count()
+
+        response = self.client.patch(
+            self.template_detail_url(template),
+            {"name": "Unauthorized Change"},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.assertEqual(
+            AuditEvent.objects.count(),
+            initial_count,
+        )
+
