@@ -1,3 +1,4 @@
+import os
 from django.db.models import Q
 from rest_framework import serializers
 
@@ -311,6 +312,11 @@ class ProjectFileSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    original_name = serializers.CharField(
+        required=False,
+        max_length=255,
+    )
+
     folder = serializers.PrimaryKeyRelatedField(
         queryset=ProjectFolder.objects.none(),
         required=False,
@@ -323,9 +329,9 @@ class ProjectFileSerializer(serializers.ModelSerializer):
             "id",
             "project",
             "folder",
+            "original_name",
             "uploaded_by",
             "uploaded_by_email",
-            "original_name",
             "file",
             "file_type",
             "file_size",
@@ -337,7 +343,6 @@ class ProjectFileSerializer(serializers.ModelSerializer):
             "project",
             "uploaded_by",
             "uploaded_by_email",
-            "original_name",
             "file_type",
             "file_size",
             "created_at",
@@ -352,6 +357,26 @@ class ProjectFileSerializer(serializers.ModelSerializer):
             self.fields["folder"].queryset = ProjectFolder.objects.filter(
                 project=project
             )
+
+    def validate_original_name(self, value):
+        value = value.strip()
+
+        if not value:
+            raise serializers.ValidationError(
+                "File name cannot be empty."
+            )
+
+        if "/" in value or "\\" in value:
+            raise serializers.ValidationError(
+                "File name cannot contain path separators."
+            )
+
+        if value in {".", ".."}:
+            raise serializers.ValidationError(
+                "Invalid file name."
+            )
+
+        return value
 
 
 class ProjectFolderTemplateItemSerializer(serializers.ModelSerializer):
@@ -579,6 +604,41 @@ class ProjectFolderTemplateSerializer(serializers.ModelSerializer):
         if existing.exists():
             raise serializers.ValidationError(
                 "A template with this name already exists."
+            )
+
+        return value
+
+
+class ProjectFileBulkMoveSerializer(serializers.Serializer):
+    file_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        allow_empty=False,
+    )
+
+    folder = serializers.UUIDField(
+        required=True,
+        allow_null=True,
+    )
+
+    def validate_file_ids(self, value):
+        if len(value) != len(set(value)):
+            raise serializers.ValidationError(
+                "Duplicate file IDs are not allowed."
+            )
+
+        return value
+
+
+class ProjectFileBulkDeleteSerializer(serializers.Serializer):
+    file_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        allow_empty=False,
+    )
+
+    def validate_file_ids(self, value):
+        if len(value) != len(set(value)):
+            raise serializers.ValidationError(
+                "Duplicate file IDs are not allowed."
             )
 
         return value

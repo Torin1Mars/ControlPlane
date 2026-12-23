@@ -1,7 +1,8 @@
+import os
+import uuid
 from django.db.models import Q
-from django.shortcuts import render
 
-# Create your views here.
+
 
 import mimetypes
 from django.db import transaction
@@ -28,6 +29,8 @@ from .serializers import (
     ProjectFolderSerializer,
     ProjectFolderTemplateSerializer,
     ProjectFolderTemplateItemSerializer,
+    ProjectFileBulkMoveSerializer,
+    ProjectFileBulkDeleteSerializer,
 )
 
 
@@ -44,6 +47,7 @@ from .models import ProjectFile
 from .serializers import ProjectFileSerializer
 from ..companies.models import CompanyMembership, Company
 
+# Create your views here.
 
 # ==========================================
 # Folder template helper functions
@@ -67,27 +71,6 @@ def get_accessible_templates(user):
 # ==========================================
 # Existing project views
 # ==========================================
-
-class ProjectFileBulkMoveSerializer(serializers.Serializer):
-    file_ids = serializers.ListField(
-        child=serializers.UUIDField(),
-        allow_empty=False,
-    )
-
-    folder = serializers.UUIDField(
-        required=True,
-        allow_null=True,
-    )
-
-    def validate_file_ids(self, value):
-        if len(value) != len(set(value)):
-            raise serializers.ValidationError(
-                "Duplicate file IDs are not allowed."
-            )
-
-        return value
-
-
 class ProjectListCreateView(generics.ListCreateAPIView):
 
     serializer_class = ProjectSerializer
@@ -368,6 +351,60 @@ class ProjectFileListCreateView(generics.ListCreateAPIView):
             pk=self.kwargs["project_id"],
         )
 
+    def get_folder_scope(self, project, folder_id):
+        """
+        Return IDs of the selected folder and all its descendants.
+        If folder_id is None, return None (the entire project).
+        """
+
+        if folder_id is None or folder_id == "root":
+            return None
+
+        try:
+            folder_id = uuid.UUID(folder_id)
+        except (ValueError, TypeError, AttributeError):
+            raise ValidationError({
+                "folder": "Invalid folder ID."
+            })
+
+        folders = list(
+            ProjectFolder.objects.filter(
+                project=project
+            ).values("id", "parent_id")
+        )
+
+        folder_map = {
+            folder["id"]: folder["parent_id"]
+            for folder in folders
+        }
+
+        if folder_id not in folder_map:
+            raise ValidationError({
+                "folder": "Folder does not exist in this project."
+            })
+
+        children_by_parent = {}
+
+        for folder in folders:
+            children_by_parent.setdefault(
+                folder["parent_id"], []
+            ).append(folder["id"])
+
+        folder_ids = {folder_id}
+        pending = [folder_id]
+
+        while pending:
+            current_id = pending.pop()
+
+            children = children_by_parent.get(current_id, [])
+
+            for child_id in children:
+                if child_id not in folder_ids:
+                    folder_ids.add(child_id)
+                    pending.append(child_id)
+
+        return folder_ids
+
     def get_queryset(self):
         project = self.get_project()
 
@@ -380,14 +417,86 @@ class ProjectFileListCreateView(generics.ListCreateAPIView):
         )
 
         folder_id = self.request.query_params.get("folder")
+        search = self.request.query_params.get("search", "").strip()
 
-        if folder_id == "root":
-            queryset = queryset.filter(folder__isnull=True)
+        # Preserve existing behavior when search is not requested.
+        if not search:
+            if folder_id == "root":
+                queryset = queryset.filter(folder__isnull=True)
 
-        elif folder_id:
-            queryset = queryset.filter(folder_id=folder_id)
+            elif folder_id:
+                queryset = queryset.filter(folder_id=folder_id)
 
-        return queryset
+            return queryset
+
+        # Search mode: resolve the selected folder and its descendants.
+        folder_ids = self.get_folder_scope(project, folder_id)
+
+        if folder_ids is not None:
+            queryset = queryset.filter(folder_id__in=folder_ids)
+
+        return queryset.filter(
+            original_name__icontains=search
+        )
+
+    def list(self, request, *args, **kwargs):
+        search = request.query_params.get("search", "").strip()
+
+        # Preserve the existing response format when search is absent.
+        if not search:
+            return super().list(request, *args, **kwargs)
+
+        project = self.get_project()
+        folder_id = request.query_params.get("folder")
+
+        folder_ids = self.get_folder_scope(project, folder_id)
+
+        # Search files.
+        files = self.get_queryset()
+
+        file_data = self.get_serializer(
+            files,
+            many=True,
+        ).data
+
+        search_terms = [search]
+
+        # Support common singular/plural variations ending in "y" and "ies".
+        if search.lower().endswith("y") and len(search) > 1:
+            search_terms.append(search[:-1] + "ies")
+
+        elif search.lower().endswith("ies") and len(search) > 3:
+            search_terms.append(search[:-3] + "y")
+
+        folder_search_query = Q()
+
+        for term in search_terms:
+            folder_search_query |= Q(name__icontains=term)
+
+        folders = ProjectFolder.objects.filter(
+            project=project,
+        ).filter(folder_search_query)
+
+
+        if folder_ids is not None:
+            folders = folders.filter(id__in=folder_ids)
+
+        folder_data = [
+            {
+                "id": str(folder.id),
+                "name": folder.name,
+                "parent_id": (
+                    str(folder.parent_id)
+                    if folder.parent_id else None
+                ),
+            }
+            for folder in folders.order_by("name")
+        ]
+
+        return Response({
+            "files": file_data,
+            "folders": folder_data,
+        })
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -514,6 +623,78 @@ class ProjectFileBulkMoveView(APIView):
         })
 
 
+class ProjectFileBulkDeleteView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get_project(self):
+        return get_object_or_404(
+            Project.objects.filter(
+                workspace__company__memberships__user=self.request.user
+            ),
+            pk=self.kwargs["project_id"],
+        )
+
+    @transaction.atomic
+    def post(self, request, project_id):
+        project = self.get_project()
+
+        # Validate request data.
+        serializer = ProjectFileBulkDeleteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        file_ids = serializer.validated_data["file_ids"]
+
+        # Retrieve only files belonging to this project.
+        files = list(
+            ProjectFile.objects.filter(
+                project=project,
+                id__in=file_ids,
+            )
+        )
+
+        # Reject the entire operation if any file is inaccessible.
+        if len(files) != len(file_ids):
+            raise ValidationError({
+                "file_ids": (
+                    "One or more files do not exist in this project."
+                )
+            })
+
+        deleted_file_ids = [str(file.id) for file in files]
+
+        # Delete physical objects from Silo.
+        for file_record in files:
+            file_record.file.storage.delete(file_record.file.name)
+
+        # Delete database records after storage deletion succeeds.
+        ProjectFile.objects.filter(
+            project=project,
+            id__in=file_ids,
+        ).delete()
+
+        # Record one audit event for the entire operation.
+        record_audit_event(
+            actor=request.user,
+            company=project.workspace.company,
+            event_type="project.files.bulk_deleted",
+            description=(
+                f"{len(files)} files were deleted "
+                f"from project '{project.name}'."
+            ),
+            metadata={
+                "project_id": str(project.id),
+                "file_ids": deleted_file_ids,
+                "deleted_count": len(files),
+            },
+            ip_address=get_client_ip(request),
+        )
+
+        return Response({
+            "deleted_count": len(files),
+            "file_ids": deleted_file_ids,
+        })
+
+
 class ProjectFileDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     serializer_class = ProjectFileSerializer
@@ -561,8 +742,9 @@ class ProjectFileDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     @transaction.atomic
     def perform_update(self, serializer):
-
         project_file = serializer.instance
+
+        old_name = project_file.original_name
 
         old_folder_id = (
             str(project_file.folder_id)
@@ -572,13 +754,43 @@ class ProjectFileDetailView(generics.RetrieveUpdateDestroyAPIView):
 
         updated_file = serializer.save()
 
+        new_name = updated_file.original_name
+
+        # Update file_type if the filename or extension changed.
+        if old_name != new_name:
+            updated_file.file_type = (
+                os.path.splitext(new_name)[1]
+                .lower()
+                .lstrip(".")
+            )
+
+            updated_file.save(update_fields=["file_type"])
+
         new_folder_id = (
             str(updated_file.folder_id)
             if updated_file.folder_id
             else None
         )
 
-        # Only record a movement event when the folder actually changes.
+        # Record file renaming.
+        if old_name != new_name:
+            record_audit_event(
+                actor=self.request.user,
+                company=updated_file.project.workspace.company,
+                event_type="project.file.renamed",
+                description=(
+                    f"File '{old_name}' was renamed to '{new_name}'."
+                ),
+                metadata={
+                    "project_id": str(updated_file.project_id),
+                    "file_id": str(updated_file.id),
+                    "old_name": old_name,
+                    "new_name": new_name,
+                },
+                ip_address=get_client_ip(self.request),
+            )
+
+        # Record file movement.
         if old_folder_id != new_folder_id:
             record_audit_event(
                 actor=self.request.user,

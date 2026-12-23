@@ -14,6 +14,7 @@ from .views import (
     ProjectFolderTemplateItemListCreateView,
     ProjectFolderTemplateItemDetailView,
     ProjectFileBulkMoveView,
+    ProjectFileBulkDeleteView,
 )
 
 urlpatterns = [
@@ -30,6 +31,7 @@ urlpatterns = [
     # Project files
     path("<uuid:project_id>/files/", ProjectFileListCreateView.as_view(), name="project-file-list-create"),
     path("<uuid:project_id>/files/bulk-move/", ProjectFileBulkMoveView.as_view(), name="project-file-bulk-move"),
+    path("<uuid:project_id>/files/bulk-delete/", ProjectFileBulkDeleteView.as_view(), name="project-file-bulk-delete"),
     path("<uuid:project_id>/files/<uuid:file_id>/download/", ProjectFileDownloadView.as_view(), name="project-file-download"),
     path("<uuid:project_id>/files/<uuid:file_id>/", ProjectFileDetailView.as_view(), name="project-file-detail"),
 
