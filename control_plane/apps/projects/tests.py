@@ -1387,6 +1387,151 @@ class ProjectFileAPITests(APITestCase):
         self.assertIsNone(file_a.folder)
 
 
+    def test_user_can_filter_project_files_by_multiple_file_types(self):
+        self.client.force_authenticate(user=self.user_a)
+        self.upload_test_file(self.url_a, "assembly.step")
+        self.upload_test_file(self.url_a, "drawing.pdf")
+        self.upload_test_file(self.url_a, "preview.png")
+
+        response = self.client.get(self.url_a, {"file_type": "step,pdf"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            {item["file_type"] for item in response.data},
+            {"step", "pdf"},
+        )
+        self.assertEqual(len(response.data), 2)
+
+    def test_file_type_filter_accepts_extension_with_leading_dot_and_spaces(self):
+        self.client.force_authenticate(user=self.user_a)
+        self.upload_test_file(self.url_a, "assembly.step")
+        self.upload_test_file(self.url_a, "drawing.pdf")
+
+        response = self.client.get(self.url_a, {"file_type": " .STEP , pdf "})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 2)
+
+    def test_file_type_filter_rejects_empty_value(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.get(self.url_a, {"file_type": " , "})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("file_type", response.data)
+
+    def test_user_can_filter_project_files_by_upload_date_range(self):
+        from datetime import date, datetime, time, timezone
+
+        self.client.force_authenticate(user=self.user_a)
+        older = self.upload_test_file(self.url_a, "older.step")
+        newer = self.upload_test_file(self.url_a, "newer.step")
+        ProjectFile.objects.filter(pk=older.pk).update(
+            created_at=datetime.combine(date(2026, 12, 1), time(10), tzinfo=timezone.utc)
+        )
+        ProjectFile.objects.filter(pk=newer.pk).update(
+            created_at=datetime.combine(date(2026, 12, 20), time(10), tzinfo=timezone.utc)
+        )
+
+        response = self.client.get(
+            self.url_a,
+            {"date_from": "2026-12-10", "date_to": "2026-12-24"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([item["original_name"] for item in response.data], ["newer.step"])
+
+    def test_date_filter_rejects_invalid_date(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.get(self.url_a, {"date_from": "not-a-date"})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("date_from", response.data)
+
+    def test_date_filter_rejects_start_date_after_end_date(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.get(
+            self.url_a,
+            {"date_from": "2026-12-20", "date_to": "2026-12-01"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("date_to", response.data)
+
+    def test_user_can_sort_project_files_by_name(self):
+        self.client.force_authenticate(user=self.user_a)
+        self.upload_test_file(self.url_a, "zeta.step")
+        self.upload_test_file(self.url_a, "alpha.step")
+
+        response = self.client.get(self.url_a, {"ordering": "name"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [item["original_name"] for item in response.data],
+            ["alpha.step", "zeta.step"],
+        )
+
+    def test_user_can_sort_project_files_by_file_size(self):
+        self.client.force_authenticate(user=self.user_a)
+        small_upload = SimpleUploadedFile("small.step", b"x")
+        large_upload = SimpleUploadedFile("large.step", b"x" * 100)
+        small_response = self.client.post(self.url_a, {"file": small_upload}, format="multipart")
+        large_response = self.client.post(self.url_a, {"file": large_upload}, format="multipart")
+        self.assertEqual(small_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(large_response.status_code, status.HTTP_201_CREATED)
+        for response in (small_response, large_response):
+            record = ProjectFile.objects.get(pk=response.data["id"])
+            self.uploaded_storage_names.append(record.file.name)
+
+        response = self.client.get(self.url_a, {"ordering": "-file_size"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [item["original_name"] for item in response.data],
+            ["large.step", "small.step"],
+        )
+
+    def test_unsupported_ordering_is_rejected(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.get(self.url_a, {"ordering": "uploaded_by"})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("ordering", response.data)
+
+    def test_file_filters_and_sorting_can_be_combined_with_folder_and_search(self):
+        folder = self.create_folder(self.project_a, self.user_a, "CAD")
+        self.client.force_authenticate(user=self.user_a)
+        upload_response = self.client.post(
+            self.url_a,
+            {"file": self.make_file("assembly.step"), "folder": str(folder.id)},
+            format="multipart",
+        )
+        self.assertEqual(upload_response.status_code, status.HTTP_201_CREATED)
+        record = ProjectFile.objects.get(pk=upload_response.data["id"])
+        self.uploaded_storage_names.append(record.file.name)
+        self.upload_test_file(self.url_a, "assembly.pdf")
+        self.upload_test_file(self.url_a, "other.step")
+
+        response = self.client.get(
+            self.url_a,
+            {
+                "folder": str(folder.id),
+                "search": "assembly",
+                "file_type": "step,pdf",
+                "ordering": "name",
+            },
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [item["original_name"] for item in response.data["files"]],
+            ["assembly.step"]
+        )
+
+
 class ProjectFolderAPITests(APITestCase):
 
     def folder_detail_url(self, folder):

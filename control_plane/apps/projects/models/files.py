@@ -29,6 +29,14 @@ class ProjectFile(models.Model):
     file_size = models.PositiveBigIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    metadata_record = models.OneToOneField(
+        "metadata.MetadataRecord",
+        on_delete=models.CASCADE,
+        related_name="project_file",
+        null=True,
+        blank=True,
+    )
+
     class Meta:
         ordering = ["-created_at"]
 

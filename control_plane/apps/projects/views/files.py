@@ -3,6 +3,7 @@ import mimetypes
 from django.db import transaction
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
+from django.utils.dateparse import parse_date
 
 from rest_framework import generics
 from rest_framework.exceptions import ValidationError
@@ -58,7 +59,7 @@ class ProjectFileListCreateView(generics.ListCreateAPIView):
         folder_id = self.request.query_params.get("folder")
         search = self.request.query_params.get("search", "").strip()
 
-        # Preserve existing behavior when search is not requested.
+        # Preserve existing folder behavior when search is not requested.
         if not search:
             if folder_id == "root":
                 queryset = queryset.filter(folder__isnull=True)
@@ -66,17 +67,77 @@ class ProjectFileListCreateView(generics.ListCreateAPIView):
             elif folder_id:
                 queryset = queryset.filter(folder_id=folder_id)
 
-            return queryset
+        else:
+            # Search mode: resolve the selected folder and its descendants.
+            folder_ids = self.get_folder_scope(project, folder_id)
 
-        # Search mode: resolve the selected folder and its descendants.
-        folder_ids = self.get_folder_scope(project, folder_id)
+            if folder_ids is not None:
+                queryset = queryset.filter(folder_id__in=folder_ids)
 
-        if folder_ids is not None:
-            queryset = queryset.filter(folder_id__in=folder_ids)
+            queryset = queryset.filter(original_name__icontains=search)
 
-        return queryset.filter(
-            original_name__icontains=search
-        )
+        # File type accepts one extension or a comma-separated list.
+        file_type_param = self.request.query_params.get("file_type")
+        if file_type_param is not None:
+            file_types = [
+                value.strip().lower().lstrip(".")
+                for value in file_type_param.split(",")
+                if value.strip().lstrip(".")
+            ]
+            if not file_types:
+                raise ValidationError({
+                    "file_type": "Provide at least one file extension."
+                })
+            queryset = queryset.filter(file_type__in=file_types)
+
+        # Date filters are inclusive and use the file's upload date.
+        date_from_value = self.request.query_params.get("date_from")
+        date_to_value = self.request.query_params.get("date_to")
+        date_from = parse_date(date_from_value) if date_from_value else None
+        date_to = parse_date(date_to_value) if date_to_value else None
+
+        if date_from_value and date_from is None:
+            raise ValidationError({
+                "date_from": "Enter a valid date in YYYY-MM-DD format."
+            })
+        if date_to_value and date_to is None:
+            raise ValidationError({
+                "date_to": "Enter a valid date in YYYY-MM-DD format."
+            })
+        if date_from and date_to and date_from > date_to:
+            raise ValidationError({
+                "date_to": "The end date must be on or after the start date."
+            })
+        if date_from:
+            queryset = queryset.filter(created_at__date__gte=date_from)
+        if date_to:
+            queryset = queryset.filter(created_at__date__lte=date_to)
+
+        # Whitelist ordering fields; never pass arbitrary query input to order_by.
+        ordering = self.request.query_params.get("ordering")
+        allowed_ordering = {
+            "name": "original_name",
+            "file_type": "file_type",
+            "file_size": "file_size",
+            "created_at": "created_at",
+        }
+        if ordering:
+            descending = ordering.startswith("-")
+            field = ordering[1:] if descending else ordering
+            if field not in allowed_ordering:
+                raise ValidationError({
+                    "ordering": (
+                        "Unsupported ordering. Choose name, file_type, "
+                        "file_size, or created_at; prefix with '-' for descending."
+                    )
+                })
+            order_field = allowed_ordering[field]
+            queryset = queryset.order_by(
+                f"-{order_field}" if descending else order_field,
+                "id",
+            )
+
+        return queryset
 
     def list(self, request, *args, **kwargs):
         search = request.query_params.get("search", "").strip()

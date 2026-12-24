@@ -55,6 +55,7 @@ INSTALLED_APPS = [
     "apps.modules_registry.apps.ModulesRegistryConfig",
     "apps.projects.apps.ProjectsConfig",
     "apps.audit.apps.AuditConfig",
+    "apps.metadata.apps.MetadataConfig"
 ]
 
 MIDDLEWARE = [
