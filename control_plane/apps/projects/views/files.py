@@ -12,6 +12,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from ...metadata.models import MetadataRecord
 from ..models import Project, ProjectFile, ProjectFolder
 from ..serializers import (
     ProjectFileBulkDeleteSerializer,
@@ -189,6 +190,7 @@ class ProjectFileListCreateView(generics.ListCreateAPIView):
         context["project"] = self.get_project()
         return context
 
+
     @transaction.atomic
     def perform_create(self, serializer):
         project = self.get_project()
@@ -200,11 +202,35 @@ class ProjectFileListCreateView(generics.ListCreateAPIView):
                 "file": "A file is required."
             })
 
-        serializer.save(
+        # These were selected and validated by the serializer.
+        metadata_template = serializer.metadata_template
+        metadata_values = serializer.metadata_values
+
+        # First save the physical file and its ProjectFile record.
+        project_file = serializer.save(
             project=project,
             uploaded_by=self.request.user,
             original_name=uploaded_file.name,
         )
+
+        try:
+            # Create the associated metadata record.
+            metadata_record = MetadataRecord.objects.create(
+                template=metadata_template,
+                values=metadata_values,
+                created_by=self.request.user,
+                updated_by=self.request.user,
+            )
+
+            # Link metadata to the uploaded file.
+            project_file.metadata_record = metadata_record
+            project_file.save(update_fields=["metadata_record"])
+
+        except Exception:
+            # The database transaction will roll back, but Silo won't.
+            delete_stored_file(project_file)
+            raise
+
 
 
 class ProjectFileBulkMoveView(APIView):

@@ -225,6 +225,8 @@ class Command(BaseCommand):
 
     @transaction.atomic
     def handle(self, *args, **options):
+        verbosity = options.get("verbosity", 1)
+
         templates_created = 0
         templates_updated = 0
         fields_created = 0
@@ -270,27 +272,21 @@ class Command(BaseCommand):
                 else:
                     fields_updated += 1
 
+            if verbosity >= 1:
+                self.stdout.write(
+                    self.style.SUCCESS(
+                        f"Processed template: {template.name}"
+                    )
+                )
+
+        if verbosity >= 1:
+            self.stdout.write("")
             self.stdout.write(
                 self.style.SUCCESS(
-                    f"Processed template: {template.name}"
+                    "Metadata templates initialization completed."
                 )
             )
-
-        self.stdout.write("")
-        self.stdout.write(
-            self.style.SUCCESS(
-                "Metadata templates initialization completed."
-            )
-        )
-        self.stdout.write(
-            f"Templates created: {templates_created}"
-        )
-        self.stdout.write(
-            f"Templates updated: {templates_updated}"
-        )
-        self.stdout.write(
-            f"Fields created: {fields_created}"
-        )
-        self.stdout.write(
-            f"Fields updated: {fields_updated}"
-        )
+            self.stdout.write(f"Templates created: {templates_created}")
+            self.stdout.write(f"Templates updated: {templates_updated}")
+            self.stdout.write(f"Fields created: {fields_created}")
+            self.stdout.write(f"Fields updated: {fields_updated}")

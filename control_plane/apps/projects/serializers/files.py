@@ -1,13 +1,14 @@
-from django.db.models import Q
-from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
+from django.core.exceptions import ValidationError as DjangoValidationError
 
 from ..models import (
-    Project, ProjectFolder, ProjectFile,
-    ProjectFolderTemplate, ProjectFolderTemplateItem,
+     ProjectFolder, ProjectFile,
 )
-from ...workspaces.models import Workspace
-from ...companies.models import Company
+
+from ...metadata.services import (
+    select_metadata_template,
+    validate_metadata_values,
+)
 
 
 class ProjectFileSerializer(serializers.ModelSerializer):
@@ -28,8 +29,19 @@ class ProjectFileSerializer(serializers.ModelSerializer):
         allow_null=True,
     )
 
+    metadata_template_id = serializers.UUIDField(
+        required=False,
+        write_only=True,
+    )
+
+    metadata_values = serializers.JSONField(
+        required=False,
+        write_only=True,
+    )
+
     class Meta:
         model = ProjectFile
+
         fields = [
             "id",
             "project",
@@ -41,6 +53,8 @@ class ProjectFileSerializer(serializers.ModelSerializer):
             "file_type",
             "file_size",
             "created_at",
+            "metadata_template_id",
+            "metadata_values",
         ]
 
         read_only_fields = [
@@ -82,6 +96,60 @@ class ProjectFileSerializer(serializers.ModelSerializer):
             )
 
         return value
+
+
+    def validate(self, attrs):
+        # Metadata input is supported only when creating a new file.
+        if self.instance is not None:
+            if "metadata_template_id" in attrs or "metadata_values" in attrs:
+                raise serializers.ValidationError({
+                    "metadata": "Metadata can only be supplied during file upload."
+                })
+            return attrs
+
+        uploaded_file = attrs.get("file")
+
+        if uploaded_file is None:
+            return attrs
+
+        project = self.context.get("project")
+
+        if project is None:
+            raise serializers.ValidationError({
+                "project": "Project context is required."
+            })
+
+        template_id = attrs.pop("metadata_template_id", None)
+        metadata_values = attrs.pop("metadata_values", {})
+
+        company = project.workspace.company
+
+        try:
+            template = select_metadata_template(
+                company=company,
+                filename=uploaded_file.name,
+                template_id=template_id,
+            )
+
+            normalized_values = validate_metadata_values(
+                template=template,
+                values=metadata_values,
+            )
+
+        except DjangoValidationError as exc:
+            if hasattr(exc, "message_dict"):
+                errors = exc.message_dict
+            else:
+                errors = exc.messages
+
+            raise serializers.ValidationError(errors)
+
+        # Keep these separately for the upload view.
+        self.metadata_template = template
+        self.metadata_values = normalized_values
+
+        return attrs
+
 
 
 class ProjectFileBulkMoveSerializer(serializers.Serializer):

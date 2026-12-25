@@ -43,6 +43,7 @@ urlpatterns = [
     path(f"api/{api_ver}/provisioning/", include('apps.provisioning.urls')),
     path(f"api/{api_ver}/projects/", include("apps.projects.urls")),
     path(f"api/{api_ver}/audit/", include('apps.audit.urls')),
+    path(f"api/{api_ver}/metadata/", include("apps.metadata.urls")),
 
 
     path("api/schema/",SpectacularAPIView.as_view(),name="schema"),

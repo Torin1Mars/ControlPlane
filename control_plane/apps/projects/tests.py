@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 from django.urls import reverse
 
 from rest_framework import status
@@ -5,6 +8,7 @@ from rest_framework.test import APITestCase
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.files.storage import default_storage
+from django.core.management import call_command
 
 from ..accounts.models import User
 from ..companies.models import Company, CompanyMembership
@@ -478,6 +482,8 @@ class ProjectAPITests(APITestCase):
 class ProjectFileAPITests(APITestCase):
 
     def setUp(self):
+        call_command("seed_metadata_templates", verbosity=0)
+
         self.user_a = User.objects.create_user(
             email="file_owner_a@example.com",
             name="File Owner A",
@@ -557,6 +563,40 @@ class ProjectFileAPITests(APITestCase):
             content_type="application/octet-stream",
         )
 
+    def make_upload_data(self, filename="assembly.step", uploaded_file=None, **extra):
+        extension = Path(filename).suffix.lower()
+
+        if extension in {".step", ".stp"}:
+            metadata_values = {
+                "part_number": "TEST-001",
+                "name": Path(filename).stem,
+            }
+
+        elif extension == ".pdf":
+            metadata_values = {
+                "document_number": "DOC-001",
+                "title": Path(filename).stem,
+            }
+
+        elif extension in {
+            ".doc", ".docx", ".xls", ".xlsx",
+            ".ppt", ".pptx", ".odt", ".ods", ".odp",
+        }:
+            metadata_values = {
+                "title": Path(filename).stem,
+            }
+
+        else:
+            metadata_values = {
+                "name": Path(filename).stem,
+            }
+
+        return {
+            "file": uploaded_file or self.make_file(filename),
+            "metadata_values": json.dumps(metadata_values),
+            **extra,
+        }
+
     def create_folder(self, project, user, name, parent=None):
         return ProjectFolder.objects.create(
             project=project,
@@ -574,13 +614,16 @@ class ProjectFileAPITests(APITestCase):
     def upload_test_file(self, project_url, filename):
         response = self.client.post(
             project_url,
-            {
-                "file": self.make_file(filename),
-            },
+            self.make_upload_data(filename),
             format="multipart",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+            response.data,
+        )
+
         file_record = ProjectFile.objects.get(id=response.data["id"])
         self.uploaded_storage_names.append(file_record.file.name)
 
@@ -597,7 +640,7 @@ class ProjectFileAPITests(APITestCase):
 
         response = self.client.post(
             self.url_a,
-            {"file": self.make_file()},
+            self.make_upload_data(),
             format="multipart",
         )
 
@@ -614,14 +657,41 @@ class ProjectFileAPITests(APITestCase):
         self.assertEqual(file_record.file_size, len(b"Test CAD file content"))
         self.assertEqual(file_record.file_type, "step")
         self.assertIsNone(file_record.folder)
+        self.assertIsNotNone(file_record.metadata_record_id)
+        self.assertEqual(
+            file_record.metadata_record.values["part_number"],
+            "TEST-001",
+        )
+        self.assertEqual(
+            file_record.metadata_record.values["name"],
+            "assembly",
+        )
         self.assertTrue(default_storage.exists(file_record.file.name))
+
+    def test_upload_without_required_metadata_is_rejected(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_a,
+            {"file": self.make_file()},
+            format="multipart",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+            response.data,
+        )
+        self.assertFalse(
+            ProjectFile.objects.filter(project=self.project_a).exists()
+        )
 
     def test_authenticated_user_can_list_own_project_files(self):
         self.client.force_authenticate(user=self.user_a)
 
         upload_response = self.client.post(
             self.url_a,
-            {"file": self.make_file()},
+            self.make_upload_data(),
             format="multipart",
         )
 
@@ -649,10 +719,10 @@ class ProjectFileAPITests(APITestCase):
 
         self.client.force_authenticate(user=self.user_a)
 
-        for file_data in [
-            {"file": self.make_file("root.step")},
-            {"file": self.make_file("cad.step"), "folder": str(folder.id)},
-        ]:
+        for file_data in (
+                self.make_upload_data("root.step"),
+                self.make_upload_data("cad.step", folder=str(folder.id)),
+        ):
             response = self.client.post(
                 self.url_a,
                 file_data,
@@ -677,10 +747,10 @@ class ProjectFileAPITests(APITestCase):
 
         self.client.force_authenticate(user=self.user_a)
 
-        for file_data in [
-            {"file": self.make_file("root.step")},
-            {"file": self.make_file("cad.step"), "folder": str(folder.id)},
-        ]:
+        for file_data in (
+                self.make_upload_data("root.step"),
+                self.make_upload_data("cad.step", folder=str(folder.id)),
+        ):
             response = self.client.post(
                 self.url_a,
                 file_data,
@@ -713,10 +783,10 @@ class ProjectFileAPITests(APITestCase):
 
         self.client.force_authenticate(user=self.user_a)
 
-        for file_data in [
-            {"file": self.make_file("assembly.step"), "folder": str(folder_a.id)},
-            {"file": self.make_file("drawing.pdf"), "folder": str(folder_b.id)},
-        ]:
+        for file_data in (
+                self.make_upload_data("assembly.step", folder=str(folder_a.id)),
+                self.make_upload_data("drawing.pdf", folder=str(folder_b.id)),
+        ):
             response = self.client.post(
                 self.url_a,
                 file_data,
@@ -754,7 +824,7 @@ class ProjectFileAPITests(APITestCase):
 
         response = self.client.post(
             self.url_b,
-            {"file": self.make_file()},
+            self.make_upload_data(),
             format="multipart",
         )
 
@@ -770,7 +840,7 @@ class ProjectFileAPITests(APITestCase):
     def test_unauthenticated_user_cannot_upload(self):
         response = self.client.post(
             self.url_a,
-            {"file": self.make_file()},
+            self.make_upload_data(),
             format="multipart",
         )
 
@@ -799,7 +869,7 @@ class ProjectFileAPITests(APITestCase):
         for _ in range(2):
             response = self.client.post(
                 self.url_a,
-                {"file": self.make_file("assembly.step")},
+                self.make_upload_data("assembly.step"),
                 format="multipart",
             )
 
@@ -829,7 +899,7 @@ class ProjectFileAPITests(APITestCase):
 
         upload_response = self.client.post(
             self.url_a,
-            {"file": self.make_file("assembly.step")},
+            self.make_upload_data("assembly.step"),
             format="multipart",
         )
 
@@ -875,7 +945,7 @@ class ProjectFileAPITests(APITestCase):
 
         upload_response = self.client.post(
             self.url_b,
-            {"file": self.make_file("private.step")},
+            self.make_upload_data("private.step"),
             format="multipart",
         )
 
@@ -909,7 +979,7 @@ class ProjectFileAPITests(APITestCase):
 
         upload_response = self.client.post(
             self.url_a,
-            {"file": self.make_file()},
+            self.make_upload_data(),
             format="multipart",
         )
 
@@ -943,7 +1013,7 @@ class ProjectFileAPITests(APITestCase):
 
         upload_response = self.client.post(
             self.url_a,
-            {"file": self.make_file("assembly.step")},
+            self.make_upload_data("assembly.step"),
             format="multipart",
         )
 
@@ -982,7 +1052,7 @@ class ProjectFileAPITests(APITestCase):
 
         upload_response = self.client.post(
             self.url_b,
-            {"file": self.make_file("private.step")},
+            self.make_upload_data("private.step"),
             format="multipart",
         )
 
@@ -1021,7 +1091,7 @@ class ProjectFileAPITests(APITestCase):
 
         upload_response = self.client.post(
             self.url_a,
-            {"file": self.make_file("assembly.step")},
+            self.make_upload_data("assembly.step"),
             format="multipart",
         )
 
@@ -1061,7 +1131,7 @@ class ProjectFileAPITests(APITestCase):
         self.client.force_authenticate(user=self.user_a)
         response = self.client.post(
             self.url_a,
-            {"file": self.make_file(), "folder": str(folder.id)},
+            self.make_upload_data(folder=str(folder.id)),
             format="multipart",
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
@@ -1075,7 +1145,7 @@ class ProjectFileAPITests(APITestCase):
         self.client.force_authenticate(user=self.user_a)
         response = self.client.post(
             self.url_a,
-            {"file": self.make_file(), "folder": str(foreign_folder.id)},
+            self.make_upload_data(folder=str(foreign_folder.id)),
             format="multipart",
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -1087,7 +1157,7 @@ class ProjectFileAPITests(APITestCase):
         self.client.force_authenticate(user=self.user_a)
         upload_response = self.client.post(
             self.url_a,
-            {"file": self.make_file(), "folder": str(source.id)},
+            self.make_upload_data(folder=str(source.id)),
             format="multipart",
         )
         self.assertEqual(upload_response.status_code, status.HTTP_201_CREATED)
@@ -1113,7 +1183,7 @@ class ProjectFileAPITests(APITestCase):
         self.client.force_authenticate(user=self.user_a)
         upload_response = self.client.post(
             self.url_a,
-            {"file": self.make_file(), "folder": str(folder.id)},
+            self.make_upload_data(folder=str(folder.id)),
             format="multipart",
         )
         self.assertEqual(upload_response.status_code, status.HTTP_201_CREATED)
@@ -1132,7 +1202,7 @@ class ProjectFileAPITests(APITestCase):
         foreign_folder = self.create_folder(self.project_b, self.user_b, "Private CAD")
         self.client.force_authenticate(user=self.user_a)
         upload_response = self.client.post(
-            self.url_a, {"file": self.make_file()}, format="multipart"
+            self.url_a, self.make_upload_data(), format="multipart"
         )
         self.assertEqual(upload_response.status_code, status.HTTP_201_CREATED)
         file_record = ProjectFile.objects.get(project=self.project_a)
@@ -1149,7 +1219,7 @@ class ProjectFileAPITests(APITestCase):
     def test_user_cannot_update_another_company_file(self):
         self.client.force_authenticate(user=self.user_b)
         upload_response = self.client.post(
-            self.url_b, {"file": self.make_file("private.step")}, format="multipart"
+            self.url_b, self.make_upload_data("private.step"), format="multipart"
         )
         self.assertEqual(upload_response.status_code, status.HTTP_201_CREATED)
         file_record = ProjectFile.objects.get(project=self.project_b)
@@ -1165,7 +1235,7 @@ class ProjectFileAPITests(APITestCase):
     def test_unauthenticated_user_cannot_update_file(self):
         self.client.force_authenticate(user=self.user_a)
         upload_response = self.client.post(
-            self.url_a, {"file": self.make_file()}, format="multipart"
+            self.url_a, self.make_upload_data(), format="multipart"
         )
         self.assertEqual(upload_response.status_code, status.HTTP_201_CREATED)
         file_record = ProjectFile.objects.get(project=self.project_a)
@@ -1477,8 +1547,16 @@ class ProjectFileAPITests(APITestCase):
         self.client.force_authenticate(user=self.user_a)
         small_upload = SimpleUploadedFile("small.step", b"x")
         large_upload = SimpleUploadedFile("large.step", b"x" * 100)
-        small_response = self.client.post(self.url_a, {"file": small_upload}, format="multipart")
-        large_response = self.client.post(self.url_a, {"file": large_upload}, format="multipart")
+        small_response = self.client.post(
+            self.url_a,
+            self.make_upload_data("small.step", uploaded_file=small_upload),
+            format="multipart",
+        )
+        large_response = self.client.post(
+            self.url_a,
+            self.make_upload_data("large.step", uploaded_file=large_upload),
+            format="multipart",
+        )
         self.assertEqual(small_response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(large_response.status_code, status.HTTP_201_CREATED)
         for response in (small_response, large_response):
@@ -1506,7 +1584,7 @@ class ProjectFileAPITests(APITestCase):
         self.client.force_authenticate(user=self.user_a)
         upload_response = self.client.post(
             self.url_a,
-            {"file": self.make_file("assembly.step"), "folder": str(folder.id)},
+            self.make_upload_data("assembly.step", folder=str(folder.id)),
             format="multipart",
         )
         self.assertEqual(upload_response.status_code, status.HTTP_201_CREATED)
