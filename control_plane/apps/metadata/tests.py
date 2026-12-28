@@ -1,6 +1,8 @@
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import TestCase
+from types import SimpleNamespace
+from rest_framework.test import APIRequestFactory
 
 from ..metadata.services import select_metadata_template, validate_metadata_values
 
@@ -10,6 +12,7 @@ from rest_framework.test import APITestCase
 from ..companies.models import Company, CompanyMembership
 from ..workspaces.models import Workspace
 from ..projects.models import Project, ProjectFile
+from ..metadata.permissions import CanManageCompanyMetadataTemplates
 from ..metadata.models import (
     MetadataField,
     MetadataTemplate,
@@ -558,4 +561,655 @@ class MetadataAPITests(APITestCase):
         self.assertEqual(
             response.status_code,
             status.HTTP_401_UNAUTHORIZED,
+        )
+
+
+class CompanyMetadataPermissionTests(TestCase):
+
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            email="owner@example.com",
+            name="Owner",
+            password="test-password",
+        )
+
+        self.admin = User.objects.create_user(
+            email="admin@example.com",
+            name="Admin",
+            password="test-password",
+        )
+
+        self.member = User.objects.create_user(
+            email="member@example.com",
+            name="Member",
+            password="test-password",
+        )
+
+        self.company = Company.objects.create(
+            name="Permission Test Company",
+            created_by=self.owner,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.company,
+            user=self.owner,
+            role=CompanyMembership.Role.OWNER,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.company,
+            user=self.admin,
+            role=CompanyMembership.Role.ADMIN,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.company,
+            user=self.member,
+            role=CompanyMembership.Role.MEMBER,
+        )
+
+        self.permission = CanManageCompanyMetadataTemplates()
+        self.factory = APIRequestFactory()
+
+        self.view = SimpleNamespace(
+            kwargs={"company_id": self.company.id}
+        )
+
+    def check_permission(self, user):
+        request = self.factory.post("/")
+        request.user = user
+
+        return self.permission.has_permission(
+            request,
+            self.view,
+        )
+
+    def test_owner_can_manage_templates(self):
+        self.assertTrue(self.check_permission(self.owner))
+
+    def test_admin_can_manage_templates(self):
+        self.assertTrue(self.check_permission(self.admin))
+
+    def test_member_cannot_manage_templates(self):
+        self.assertFalse(self.check_permission(self.member))
+
+
+class CompanyMetadataTemplateAPITests(APITestCase):
+
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            email="template-owner@example.com",
+            name="Template Owner",
+            password="test-password",
+        )
+
+        self.admin = User.objects.create_user(
+            email="template-admin@example.com",
+            name="Template Admin",
+            password="test-password",
+        )
+
+        self.member = User.objects.create_user(
+            email="template-member@example.com",
+            name="Template Member",
+            password="test-password",
+        )
+
+        self.foreign_user = User.objects.create_user(
+            email="foreign-user@example.com",
+            name="Foreign User",
+            password="test-password",
+        )
+
+        self.company = Company.objects.create(
+            name="Template Test Company",
+            created_by=self.owner,
+        )
+
+        self.foreign_company = Company.objects.create(
+            name="Foreign Template Company",
+            created_by=self.foreign_user,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.company,
+            user=self.owner,
+            role=CompanyMembership.Role.OWNER,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.company,
+            user=self.admin,
+            role=CompanyMembership.Role.ADMIN,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.company,
+            user=self.member,
+            role=CompanyMembership.Role.MEMBER,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.foreign_company,
+            user=self.foreign_user,
+            role=CompanyMembership.Role.OWNER,
+        )
+
+        self.template = MetadataTemplate.objects.create(
+            company=self.company,
+            name="Existing Company Template",
+            target_type=MetadataTemplate.TargetType.FILE,
+            file_extensions=["pdf"],
+        )
+
+        self.base_url = (
+            f"/api/v1/companies/{self.company.id}/metadata/templates/"
+        )
+
+    def authenticate(self, user):
+        self.client.force_authenticate(user=user)
+
+    def test_owner_can_create_template(self):
+        self.authenticate(self.owner)
+
+        response = self.client.post(
+            self.base_url,
+            {
+                "name": "New CAD Template",
+                "description": "Company CAD metadata",
+                "target_type": "file",
+                "file_extensions": ["step", "stp"],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        self.assertTrue(
+            MetadataTemplate.objects.filter(
+                company=self.company,
+                name="New CAD Template",
+            ).exists()
+        )
+
+    def test_admin_can_create_template(self):
+        self.authenticate(self.admin)
+
+        response = self.client.post(
+            self.base_url,
+            {
+                "name": "Admin CAD Template",
+                "target_type": "file",
+                "file_extensions": ["stp"],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_member_cannot_create_template(self):
+        self.authenticate(self.member)
+
+        response = self.client.post(
+            self.base_url,
+            {
+                "name": "Member Template",
+                "target_type": "file",
+                "file_extensions": ["step"],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_company_member_can_list_templates(self):
+        self.authenticate(self.member)
+
+        response = self.client.get(self.base_url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        template_ids = [item["id"] for item in response.data]
+
+        self.assertIn(str(self.template.id), template_ids)
+
+    def test_foreign_company_cannot_access_templates(self):
+        self.authenticate(self.foreign_user)
+
+        response = self.client.get(self.base_url)
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_owner_can_update_template(self):
+        self.authenticate(self.owner)
+
+        response = self.client.patch(
+            f"{self.base_url}{self.template.id}/",
+            {
+                "name": "Updated CAD Template",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.template.refresh_from_db()
+        self.assertEqual(self.template.name, "Updated CAD Template")
+
+    def test_member_cannot_update_template(self):
+        self.authenticate(self.member)
+
+        response = self.client.patch(
+            f"{self.base_url}{self.template.id}/",
+            {
+                "name": "Unauthorized Update",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_delete_deactivates_template(self):
+        self.authenticate(self.owner)
+
+        response = self.client.delete(
+            f"{self.base_url}{self.template.id}/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+        self.template.refresh_from_db()
+        self.assertFalse(self.template.is_active)
+
+
+    def test_duplicate_company_extension_is_rejected(self):
+        MetadataTemplate.objects.create(
+            company=self.company,
+            name="Existing STEP Template",
+            target_type=MetadataTemplate.TargetType.FILE,
+            file_extensions=["step"],
+        )
+
+        self.authenticate(self.owner)
+
+        response = self.client.post(
+            self.base_url,
+            {
+                "name": "Another STEP Template",
+                "target_type": "file",
+                "file_extensions": ["step", "stp"],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+
+
+    def test_update_with_duplicate_extension_is_rejected(self):
+        self.authenticate(self.owner)
+
+        # Existing active template already owns "step".
+        MetadataTemplate.objects.create(
+            company=self.company,
+            name="Existing STEP Template",
+            target_type=MetadataTemplate.TargetType.FILE,
+            file_extensions=["step"],
+        )
+
+        another_template = MetadataTemplate.objects.create(
+            company=self.company,
+            name="Another CAD Template",
+            target_type=MetadataTemplate.TargetType.FILE,
+            file_extensions=["igs"],
+        )
+
+        response = self.client.patch(
+            f"{self.base_url}{another_template.id}/",
+            {
+                "file_extensions": ["step", "igs"],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        another_template.refresh_from_db()
+
+        # The rejected update must not modify the database.
+        self.assertEqual(
+            another_template.file_extensions,
+            ["igs"],
+        )
+
+    def test_extension_from_inactive_template_can_be_reused(self):
+        self.authenticate(self.owner)
+
+        self.template.is_active = False
+        self.template.save(update_fields=["is_active"])
+
+        response = self.client.post(
+            self.base_url,
+            {
+                "name": "Replacement STEP Template",
+                "target_type": "file",
+                "file_extensions": ["step"],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+    def test_company_template_can_share_extension_with_system_template(self):
+        self.authenticate(self.owner)
+
+        MetadataTemplate.objects.create(
+            company=None,
+            name="System STEP Template",
+            target_type=MetadataTemplate.TargetType.FILE,
+            file_extensions=["step"],
+        )
+
+        response = self.client.post(
+            self.base_url,
+            {
+                "name": "Company STEP Template",
+                "target_type": "file",
+                "file_extensions": ["step"],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+
+class CompanyMetadataFieldAPITests(APITestCase):
+
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            email="field-owner@example.com",
+            name="Field Owner",
+            password="test-password",
+        )
+
+        self.admin = User.objects.create_user(
+            email="field-admin@example.com",
+            name="Field Admin",
+            password="test-password",
+        )
+
+        self.member = User.objects.create_user(
+            email="field-member@example.com",
+            name="Field Member",
+            password="test-password",
+        )
+
+        self.foreign_user = User.objects.create_user(
+            email="field-foreign@example.com",
+            name="Foreign User",
+            password="test-password",
+        )
+
+        self.company = Company.objects.create(
+            name="Field Test Company",
+            created_by=self.owner,
+        )
+
+        self.foreign_company = Company.objects.create(
+            name="Foreign Field Company",
+            created_by=self.foreign_user,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.company,
+            user=self.owner,
+            role=CompanyMembership.Role.OWNER,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.company,
+            user=self.admin,
+            role=CompanyMembership.Role.ADMIN,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.company,
+            user=self.member,
+            role=CompanyMembership.Role.MEMBER,
+        )
+
+        CompanyMembership.objects.create(
+            company=self.foreign_company,
+            user=self.foreign_user,
+            role=CompanyMembership.Role.OWNER,
+        )
+
+        self.template = MetadataTemplate.objects.create(
+            company=self.company,
+            name="Field Test Template",
+            target_type=MetadataTemplate.TargetType.FILE,
+            file_extensions=["step"],
+        )
+
+        self.foreign_template = MetadataTemplate.objects.create(
+            company=self.foreign_company,
+            name="Foreign Template",
+            target_type=MetadataTemplate.TargetType.FILE,
+            file_extensions=["pdf"],
+        )
+
+        self.field = MetadataField.objects.create(
+            template=self.template,
+            key="part_number",
+            label="Part Number",
+            field_type=MetadataField.FieldType.TEXT,
+            is_required=True,
+            position=10,
+        )
+
+        self.foreign_field = MetadataField.objects.create(
+            template=self.foreign_template,
+            key="document_number",
+            label="Document Number",
+            field_type=MetadataField.FieldType.TEXT,
+        )
+
+        self.base_url = (
+            f"/api/v1/companies/{self.company.id}/metadata/"
+            f"templates/{self.template.id}/fields/"
+        )
+
+    def authenticate(self, user):
+        self.client.force_authenticate(user=user)
+
+    def test_owner_can_create_field(self):
+        self.authenticate(self.owner)
+
+        response = self.client.post(
+            self.base_url,
+            {
+                "key": "material",
+                "label": "Material",
+                "field_type": "text",
+                "is_required": True,
+                "position": 20,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        self.assertTrue(
+            MetadataField.objects.filter(
+                template=self.template,
+                key="material",
+            ).exists()
+        )
+
+    def test_admin_can_create_field(self):
+        self.authenticate(self.admin)
+
+        response = self.client.post(
+            self.base_url,
+            {
+                "key": "revision",
+                "label": "Revision",
+                "field_type": "text",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_member_cannot_create_field(self):
+        self.authenticate(self.member)
+
+        response = self.client.post(
+            self.base_url,
+            {
+                "key": "unauthorized_field",
+                "label": "Unauthorized Field",
+                "field_type": "text",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_member_can_list_fields(self):
+        self.authenticate(self.member)
+
+        response = self.client.get(self.base_url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        field_ids = [item["id"] for item in response.data]
+
+        self.assertIn(str(self.field.id), field_ids)
+
+    def test_owner_can_update_field(self):
+        self.authenticate(self.owner)
+
+        response = self.client.patch(
+            f"{self.base_url}{self.field.id}/",
+            {
+                "label": "Updated Part Number",
+                "is_required": False,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.field.refresh_from_db()
+
+        self.assertEqual(self.field.label, "Updated Part Number")
+        self.assertFalse(self.field.is_required)
+
+    def test_member_cannot_update_field(self):
+        self.authenticate(self.member)
+
+        response = self.client.patch(
+            f"{self.base_url}{self.field.id}/",
+            {"label": "Unauthorized Update"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_owner_can_deactivate_field(self):
+        self.authenticate(self.owner)
+
+        response = self.client.delete(
+            f"{self.base_url}{self.field.id}/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+        self.field.refresh_from_db()
+
+        self.assertFalse(self.field.is_active)
+
+    def test_deactivated_field_remains_in_database(self):
+        self.authenticate(self.owner)
+
+        self.client.delete(
+            f"{self.base_url}{self.field.id}/"
+        )
+
+        self.assertTrue(
+            MetadataField.objects.filter(
+                pk=self.field.id,
+                template=self.template,
+            ).exists()
+        )
+
+    def test_field_key_cannot_be_changed(self):
+        self.authenticate(self.owner)
+
+        response = self.client.patch(
+            f"{self.base_url}{self.field.id}/",
+            {"key": "new_part_number"},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.field.refresh_from_db()
+        self.assertEqual(self.field.key, "part_number")
+
+    def test_invalid_choice_options_are_rejected(self):
+        self.authenticate(self.owner)
+
+        response = self.client.post(
+            self.base_url,
+            {
+                "key": "document_type",
+                "label": "Document Type",
+                "field_type": "choice",
+                "options": [],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def test_foreign_company_cannot_access_fields(self):
+        self.authenticate(self.foreign_user)
+
+        response = self.client.get(self.base_url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_field_from_another_template_cannot_be_accessed(self):
+        self.authenticate(self.owner)
+
+        response = self.client.get(
+            f"{self.base_url}{self.foreign_field.id}/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
         )
