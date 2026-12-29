@@ -1213,3 +1213,94 @@ class CompanyMetadataFieldAPITests(APITestCase):
             response.status_code,
             status.HTTP_404_NOT_FOUND,
         )
+
+    def test_choice_options_are_normalized(self):
+        self.authenticate(self.owner)
+
+        response = self.client.post(
+            self.base_url,
+            {
+                "key": "document_type",
+                "label": "Document Type",
+                "field_type": "choice",
+                "options": [" Drawing ", " Specification "],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+        )
+
+        field = MetadataField.objects.get(
+            template=self.template,
+            key="document_type",
+        )
+
+        self.assertEqual(
+            field.options,
+            ["Drawing", "Specification"],
+        )
+
+    def test_duplicate_choice_options_are_rejected(self):
+        self.authenticate(self.owner)
+
+        response = self.client.post(
+            self.base_url,
+            {
+                "key": "document_type",
+                "label": "Document Type",
+                "field_type": "choice",
+                "options": ["Drawing", "Drawing"],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def test_field_type_cannot_change_when_metadata_records_exist(self):
+        self.authenticate(self.owner)
+
+        MetadataRecord.objects.create(
+            template=self.template,
+            values={"part_number": "TEST-001"},
+            created_by=self.owner,
+        )
+
+        response = self.client.patch(
+            f"{self.base_url}{self.field.id}/",
+            {"field_type": "integer"},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        self.field.refresh_from_db()
+
+        self.assertEqual(
+            self.field.field_type,
+            MetadataField.FieldType.TEXT,
+        )
+
+    def test_member_cannot_deactivate_field(self):
+        self.authenticate(self.member)
+
+        response = self.client.delete(
+            f"{self.base_url}{self.field.id}/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.field.refresh_from_db()
+        self.assertTrue(self.field.is_active)
+

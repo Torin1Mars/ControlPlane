@@ -10,6 +10,8 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.files.storage import default_storage
 from django.core.management import call_command
 
+from ..metadata.models import MetadataTemplate, MetadataField
+
 from ..accounts.models import User
 from ..companies.models import Company, CompanyMembership
 from ..workspaces.models import Workspace
@@ -597,6 +599,22 @@ class ProjectFileAPITests(APITestCase):
             **extra,
         }
 
+    def create_company_metadata_template(self, name, extensions, fields):
+        template = MetadataTemplate.objects.create(
+            company=self.company_a,
+            name=name,
+            target_type=MetadataTemplate.TargetType.FILE,
+            file_extensions=extensions,
+        )
+
+        for field_data in fields:
+            MetadataField.objects.create(
+                template=template,
+                **field_data,
+            )
+
+        return template
+
     def create_folder(self, project, user, name, parent=None):
         return ProjectFolder.objects.create(
             project=project,
@@ -1125,6 +1143,194 @@ class ProjectFileAPITests(APITestCase):
         self.assertTrue(default_storage.exists(storage_name))
 
 
+    def test_company_template_overrides_system_template_during_upload(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        company_template = self.create_company_metadata_template(
+            name="Company CAD Template",
+            extensions=["step"],
+            fields=[
+                {
+                    "key": "company_part_number",
+                    "label": "Company Part Number",
+                    "field_type": MetadataField.FieldType.TEXT,
+                    "is_required": True,
+                },
+            ],
+        )
+
+        response = self.client.post(
+            self.url_a,
+            {
+                "file": self.make_file("company_part.step"),
+                "metadata_values": json.dumps({
+                    "company_part_number": "ACME-001",
+                }),
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+            response.data,
+        )
+
+        file_record = ProjectFile.objects.get(pk=response.data["id"])
+        self.uploaded_storage_names.append(file_record.file.name)
+
+        self.assertEqual(
+            file_record.metadata_record.template,
+            company_template,
+        )
+
+        self.assertEqual(
+            file_record.metadata_record.values,
+            {"company_part_number": "ACME-001"},
+        )
+
+
+    def test_pdf_upload_selects_system_pdf_template(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_a,
+            self.make_upload_data("drawing.pdf"),
+            format="multipart",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+            response.data,
+        )
+
+        file_record = ProjectFile.objects.get(pk=response.data["id"])
+        self.uploaded_storage_names.append(file_record.file.name)
+
+        self.assertEqual(
+            file_record.metadata_record.template.name,
+            "PDF / Technical Drawing",
+        )
+
+        self.assertEqual(
+            file_record.metadata_record.values["document_number"],
+            "DOC-001",
+        )
+
+
+    def test_unknown_extension_uses_general_files_template(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        response = self.client.post(
+            self.url_a,
+            self.make_upload_data("preview.png"),
+            format="multipart",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+            response.data,
+        )
+
+        file_record = ProjectFile.objects.get(pk=response.data["id"])
+        self.uploaded_storage_names.append(file_record.file.name)
+
+        self.assertEqual(
+            file_record.metadata_record.template.name,
+            "General Files",
+        )
+
+
+    def test_explicit_company_template_is_used_during_upload(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        company_template = self.create_company_metadata_template(
+            name="Explicit CAD Template",
+            extensions=["custom"],
+            fields=[
+                {
+                    "key": "internal_code",
+                    "label": "Internal Code",
+                    "field_type": MetadataField.FieldType.TEXT,
+                    "is_required": True,
+                },
+            ],
+        )
+
+        response = self.client.post(
+            self.url_a,
+            {
+                "file": self.make_file("special.step"),
+                "metadata_template_id": str(company_template.id),
+                "metadata_values": json.dumps({
+                    "internal_code": "INT-100",
+                }),
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED,
+            response.data,
+        )
+
+        file_record = ProjectFile.objects.get(pk=response.data["id"])
+        self.uploaded_storage_names.append(file_record.file.name)
+
+        self.assertEqual(
+            file_record.metadata_record.template,
+            company_template,
+        )
+
+        self.assertEqual(
+            file_record.metadata_record.values["internal_code"],
+            "INT-100",
+        )
+
+    def test_foreign_company_template_is_rejected_during_upload(self):
+        self.client.force_authenticate(user=self.user_a)
+
+        foreign_template = MetadataTemplate.objects.create(
+            company=self.company_b,
+            name="Foreign CAD Template",
+            target_type=MetadataTemplate.TargetType.FILE,
+            file_extensions=["step"],
+        )
+
+        MetadataField.objects.create(
+            template=foreign_template,
+            key="foreign_part_number",
+            label="Foreign Part Number",
+            field_type=MetadataField.FieldType.TEXT,
+            is_required=True,
+        )
+
+        response = self.client.post(
+            self.url_a,
+            {
+                "file": self.make_file("foreign_part.step"),
+                "metadata_template_id": str(foreign_template.id),
+                "metadata_values": json.dumps({
+                    "foreign_part_number": "FOREIGN-001",
+                }),
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST,
+            response.data,
+        )
+
+        self.assertFalse(
+            ProjectFile.objects.filter(
+                project=self.project_a,
+            ).exists()
+        )
 
     def test_authenticated_user_can_upload_file_into_folder(self):
         folder = self.create_folder(self.project_a, self.user_a, "CAD")
