@@ -3457,3 +3457,90 @@ class ProjectFolderTemplateAPITests(APITestCase):
             AuditEvent.objects.count(),
             initial_count,
         )
+
+
+    def test_archived_company_template_is_hidden_from_list(self):
+        template = self.create_template()
+
+        self.company_a.is_archived = True
+        self.company_a.save(update_fields=["is_archived"])
+
+        response = self.client.get(self.list_url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        returned_ids = {
+            item["id"] for item in response.data
+        }
+
+        self.assertNotIn(str(template.id), returned_ids)
+
+    def test_archived_company_template_cannot_be_retrieved(self):
+        template = self.create_template()
+
+        self.company_a.is_archived = True
+        self.company_a.save(update_fields=["is_archived"])
+
+        response = self.client.get(
+            self.template_detail_url(template)
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_archived_company_owner_cannot_create_template(self):
+        self.company_a.is_archived = True
+        self.company_a.save(update_fields=["is_archived"])
+
+        response = self.client.post(
+            self.list_url,
+            {
+                "company": str(self.company_a.id),
+                "name": "Archived Company Template",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        self.assertFalse(
+            ProjectFolderTemplate.objects.filter(
+                name="Archived Company Template"
+            ).exists()
+        )
+
+    def test_archived_company_owner_cannot_update_or_delete_template(self):
+        template = self.create_template()
+
+        self.company_a.is_archived = True
+        self.company_a.save(update_fields=["is_archived"])
+
+        update_response = self.client.patch(
+            self.template_detail_url(template),
+            {"name": "Updated Archived Template"},
+            format="json",
+        )
+
+        delete_response = self.client.delete(
+            self.template_detail_url(template)
+        )
+
+        self.assertEqual(
+            update_response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        self.assertEqual(
+            delete_response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        template.refresh_from_db()
+
+        self.assertEqual(template.name, "Engineering Template")
+

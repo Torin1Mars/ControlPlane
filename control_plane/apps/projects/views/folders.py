@@ -18,7 +18,8 @@ class ProjectFolderListCreateView(generics.ListCreateAPIView):
     def get_project(self):
         return get_object_or_404(
             Project.objects.filter(
-                workspace__company__memberships__user=self.request.user
+                workspace__company__memberships__user=self.request.user,
+                workspace__company__is_archived=False
             ),
             pk=self.kwargs["project_id"],
         )
@@ -113,7 +114,8 @@ class ProjectFolderDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_project(self):
         return get_object_or_404(
             Project.objects.filter(
-                workspace__company__memberships__user=self.request.user
+                workspace__company__memberships__user=self.request.user,
+                workspace__company__is_archived=False,
             ),
             pk=self.kwargs["project_id"],
         )

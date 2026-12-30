@@ -445,6 +445,7 @@ class ProjectFileDownloadView(generics.GenericAPIView):
         project_file = get_object_or_404(
             ProjectFile.objects.filter(
                 project__workspace__company__memberships__user=request.user,
+                project__workspace__company__is_archived=False,
                 project_id=project_id,
             ),
             pk=file_id,
@@ -475,6 +476,7 @@ class ProjectFileDeleteView(generics.GenericAPIView):
         project_file = get_object_or_404(
             ProjectFile.objects.filter(
                 project__workspace__company__memberships__user=request.user,
+                project__workspace__company__is_archived=False,
                 project_id=project_id,
             ),
             pk=file_id,

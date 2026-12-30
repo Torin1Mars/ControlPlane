@@ -5,6 +5,22 @@ from .models import Company, CompanyMembership
 
 class CompanySerializer(serializers.ModelSerializer):
 
+    def validate_name(self, value):
+        request = self.context.get("request")
+
+        if request and request.user.is_authenticated:
+            existing_company = Company.objects.filter(
+                created_by=request.user,
+                name=value,
+            ).exists()
+
+            if existing_company:
+                raise serializers.ValidationError(
+                    "You already have a company with this name."
+                )
+
+        return value
+
     class Meta:
         model = Company
         fields = [

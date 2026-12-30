@@ -15,7 +15,8 @@ class WorkspaceListView(generics.ListAPIView):
 
     def get_queryset(self):
         return Workspace.objects.filter(
-            company__memberships__user=self.request.user
+            company__memberships__user=self.request.user,
+            company__is_archived=False,
         ).select_related("company").distinct()
 
 

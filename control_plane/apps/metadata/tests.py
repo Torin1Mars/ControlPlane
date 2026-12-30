@@ -563,6 +563,60 @@ class MetadataAPITests(APITestCase):
             status.HTTP_401_UNAUTHORIZED,
         )
 
+    def test_archived_company_template_is_hidden_from_list(self):
+        self.company_a.is_archived = True
+        self.company_a.save(update_fields=["is_archived"])
+
+        response = self.client.get("/api/v1/metadata/templates/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        template_ids = [
+            str(item["id"])
+            for item in response.data
+        ]
+
+        self.assertNotIn(str(self.company_template.id), template_ids)
+
+    def test_archived_company_metadata_record_cannot_be_retrieved(self):
+        self.company_a.is_archived = True
+        self.company_a.save(update_fields=["is_archived"])
+
+        response = self.client.get(
+            f"/api/v1/metadata/records/{self.record_a.id}/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_archived_company_metadata_record_cannot_be_updated(self):
+        self.company_a.is_archived = True
+        self.company_a.save(update_fields=["is_archived"])
+
+        response = self.client.patch(
+            f"/api/v1/metadata/records/{self.record_a.id}/",
+            {
+                "values": {
+                    "description": "Should not be updated",
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        self.record_a.refresh_from_db()
+
+        self.assertEqual(
+            self.record_a.values["description"],
+            "Company A part",
+    )
+
 
 class CompanyMetadataPermissionTests(TestCase):
 
@@ -935,6 +989,56 @@ class CompanyMetadataTemplateAPITests(APITestCase):
         )
 
 
+    def test_archived_company_owner_cannot_list_templates(self):
+        self.company.is_archived = True
+        self.company.save(update_fields=["is_archived"])
+
+        self.authenticate(self.owner)
+
+        response = self.client.get(self.base_url)
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_archived_company_owner_cannot_create_template(self):
+        self.company.is_archived = True
+        self.company.save(update_fields=["is_archived"])
+
+        self.authenticate(self.owner)
+
+        response = self.client.post(
+            self.base_url,
+            {
+                "name": "Archived Company Template",
+                "target_type": "file",
+                "file_extensions": ["step"],
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+    def test_archived_company_owner_cannot_retrieve_template(self):
+        self.company.is_archived = True
+        self.company.save(update_fields=["is_archived"])
+
+        self.authenticate(self.owner)
+
+        response = self.client.get(
+            f"{self.base_url}{self.template.id}/"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+
 class CompanyMetadataFieldAPITests(APITestCase):
 
     def setUp(self):
@@ -1304,3 +1408,23 @@ class CompanyMetadataFieldAPITests(APITestCase):
         self.field.refresh_from_db()
         self.assertTrue(self.field.is_active)
 
+    def test_archived_company_owner_cannot_list_fields(self):
+        self.company.is_archived = True
+        self.company.save(update_fields=["is_archived"])
+
+        self.authenticate(self.owner)
+
+        response = self.client.get(self.base_url)
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+
+    def test_archived_company_owner_cannot_retrieve_field(self):
+        self.company.is_archived = True
+        self.company.save(update_fields=["is_archived"])
+
+        self.authenticate(self.owner)
+
+        response = self.client.get(f"{self.base_url}{self.field.id}/")
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)

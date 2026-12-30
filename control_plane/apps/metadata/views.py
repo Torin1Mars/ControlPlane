@@ -1,8 +1,9 @@
+
 from django.shortcuts import get_object_or_404
+from django.db import models
 
 from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
-from django.db import models
 
 from .models import MetadataTemplate, MetadataRecord
 from .serializers import (
@@ -10,7 +11,6 @@ from .serializers import (
     MetadataRecordSerializer,
 )
 
-# Create your views here.
 
 class MetadataTemplateListView(generics.ListAPIView):
     """
@@ -18,7 +18,7 @@ class MetadataTemplateListView(generics.ListAPIView):
 
     Includes:
     - System templates.
-    - Templates belonging to companies where the user is a member.
+    - Templates belonging to active companies where the user is a member.
     """
 
     serializer_class = MetadataTemplateSerializer
@@ -35,7 +35,10 @@ class MetadataTemplateListView(generics.ListAPIView):
             )
             .filter(
                 models.Q(company__isnull=True)
-                | models.Q(company__memberships__user=user)
+                | models.Q(
+                    company__memberships__user=user,
+                    company__is_archived=False,
+                )
             )
             .prefetch_related("fields")
             .distinct()
@@ -64,7 +67,10 @@ class MetadataTemplateDetailView(generics.RetrieveAPIView):
             )
             .filter(
                 models.Q(company__isnull=True)
-                | models.Q(company__memberships__user=user)
+                | models.Q(
+                    company__memberships__user=user,
+                    company__is_archived=False,
+                )
             )
             .prefetch_related("fields")
             .distinct()
@@ -74,6 +80,8 @@ class MetadataTemplateDetailView(generics.RetrieveAPIView):
 class MetadataRecordDetailView(generics.RetrieveUpdateAPIView):
     """
     Retrieve or update metadata belonging to an accessible ProjectFile.
+
+    Metadata records belonging to archived companies are inaccessible.
     """
 
     serializer_class = MetadataRecordSerializer
@@ -87,7 +95,8 @@ class MetadataRecordDetailView(generics.RetrieveUpdateAPIView):
         return (
             MetadataRecord.objects
             .filter(
-                project_file__project__workspace__company__memberships__user=user
+                project_file__project__workspace__company__memberships__user=user,
+                project_file__project__workspace__company__is_archived=False,
             )
             .select_related(
                 "template",

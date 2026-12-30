@@ -6,9 +6,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import PermissionDenied
 
 from ..companies.models import Company, CompanyMembership
-from .models import MetadataTemplate, MetadataField
+from .models import MetadataField
 from .serializers import (
-    CompanyMetadataTemplateSerializer,
     MetadataFieldManagementSerializer,
 )
 
@@ -42,7 +41,8 @@ class CompanyMetadataTemplateListCreateView(generics.ListCreateAPIView):
     def get_company(self):
         return get_object_or_404(
             Company.objects.filter(
-                memberships__user=self.request.user
+                memberships__user=self.request.user,
+                is_archived=False,
             ).distinct(),
             pk=self.kwargs["company_id"],
         )
@@ -90,7 +90,8 @@ class CompanyMetadataTemplateDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_company(self):
         return get_object_or_404(
             Company.objects.filter(
-                memberships__user=self.request.user
+                memberships__user=self.request.user,
+                is_archived=False,
             ).distinct(),
             pk=self.kwargs["company_id"],
         )
@@ -138,7 +139,8 @@ class CompanyMetadataFieldListCreateView(generics.ListCreateAPIView):
     def get_template(self):
         company = get_object_or_404(
             Company.objects.filter(
-                memberships__user=self.request.user
+                memberships__user=self.request.user,
+                is_archived=False,
             ).distinct(),
             pk=self.kwargs["company_id"],
         )
@@ -186,7 +188,8 @@ class CompanyMetadataFieldDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_template(self):
         company = get_object_or_404(
             Company.objects.filter(
-                memberships__user=self.request.user
+                memberships__user=self.request.user,
+                is_archived=False,
             ).distinct(),
             pk=self.kwargs["company_id"],
         )

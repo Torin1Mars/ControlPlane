@@ -16,7 +16,8 @@ class ProjectListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         return (
             Project.objects.filter(
-                workspace__company__memberships__user=self.request.user
+                workspace__company__memberships__user=self.request.user,
+                workspace__company__is_archived=False,
             )
             .select_related(
                 "workspace",
@@ -56,7 +57,8 @@ class ProjectDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_queryset(self):
         return (
             Project.objects.filter(
-                workspace__company__memberships__user=self.request.user
+                workspace__company__memberships__user=self.request.user,
+                workspace__company__is_archived=False,
             )
             .select_related(
                 "workspace",
