@@ -1,7 +1,7 @@
 {
     "_meta": {
         "hash": {
-            "sha256": "a29cdbc3d9ffcd390f303920cbc43edb78cc6411eb893167a4eda5bd372cc493"
+            "sha256": "c3226c06a197c9fb90ee8d3a88acc4f8d44bc307c4b7c36d8d52f77a8439778f"
         },
         "pipfile-spec": 6,
         "requires": {
@@ -16,6 +16,14 @@
         ]
     },
     "default": {
+        "amqp": {
+            "hashes": [
+                "sha256:9362660c4a31150cf18e78cae2ce8aa1e929fc6c6739e69f6dd5dbea9c3edc82",
+                "sha256:e6e756b15c89c86818b48a4947a424706238afbf67d457428d3269bc4590db9e"
+            ],
+            "markers": "python_version >= '3.10'",
+            "version": "==5.4.2"
+        },
         "asgiref": {
             "hashes": [
                 "sha256:034cc8cbf72d00553b4be256703ac545120b4e50af13b49dec99da899aeeecb4",
@@ -32,6 +40,14 @@
             "markers": "python_version >= '3.9'",
             "version": "==26.1.0"
         },
+        "billiard": {
+            "hashes": [
+                "sha256:37735a7b4117aafa73532b3b493db4c02fb85c0e69d5f3447f113fd30ff27872",
+                "sha256:9eb83c99b1cf7acb1fed86c1dfd477157000a1a2c0108005c1e5837b55d2acba"
+            ],
+            "markers": "python_version >= '3.10'",
+            "version": "==4.3.2"
+        },
         "boto3": {
             "hashes": [
                 "sha256:9f0b1f57a34c8d134fd2ad8913c143c9e9ba472cbe32259ae0a19b0fe67b003e",
@@ -47,6 +63,48 @@
             ],
             "markers": "python_version >= '3.10'",
             "version": "==1.44.23"
+        },
+        "celery": {
+            "extras": [
+                "redis"
+            ],
+            "hashes": [
+                "sha256:18310a9c919f9029e4735367484d93e6a25cdfd30afdc474622cc263d9b35f6e",
+                "sha256:6a5dfcf6662287204f009a02002b9e66c83d4105e47ebabdc7079108772fc6f0"
+            ],
+            "markers": "python_version >= '3.10'",
+            "version": "==5.7.0"
+        },
+        "click": {
+            "hashes": [
+                "sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37",
+                "sha256:9bbfada76703fd1d784b83eea012e3e8c6a001a876543ef104fa56aaaeb072b4"
+            ],
+            "markers": "python_version >= '3.10'",
+            "version": "==8.5.1"
+        },
+        "click-didyoumean": {
+            "hashes": [
+                "sha256:4f82fdff0dbe64ef8ab2279bd6aa3f6a99c3b28c05aa09cbfc07c9d7fbb5a463",
+                "sha256:5c4bb6007cfea5f2fd6583a2fb6701a22a41eb98957e63d0fac41c10e7c3117c"
+            ],
+            "markers": "python_full_version >= '3.6.2'",
+            "version": "==0.3.1"
+        },
+        "click-plugins": {
+            "hashes": [
+                "sha256:008d65743833ffc1f5417bf0e78e8d2c23aab04d9745ba817bd3e71b0feb6aa6",
+                "sha256:d7af3984a99d243c131aa1a828331e7630f4a88a9741fd05c927b204bcf92261"
+            ],
+            "version": "==1.1.1.2"
+        },
+        "click-repl": {
+            "hashes": [
+                "sha256:5cb10881d4c5ebaa8695eceb69911af3062ee78342812b713564b17aad333eb5",
+                "sha256:c32a1cf6f95e5bd6e92076f81ce24eafd33f2f0ffb0135887e335b8e446d1c0b"
+            ],
+            "markers": "python_version >= '3.9'",
+            "version": "==0.4.1"
         },
         "django": {
             "hashes": [
@@ -151,6 +209,33 @@
             ],
             "markers": "python_version >= '3.9'",
             "version": "==2025.9.1"
+        },
+        "kombu": {
+            "extras": [
+                "redis"
+            ],
+            "hashes": [
+                "sha256:31e62fdfd2381caa3422f8e02b84a491d9a2180ddda74507b57f4cb1e1c2c2c9",
+                "sha256:dede73bff4c89175be382c4203d2f167cf7017c384396ec75c36a1b5678f1587"
+            ],
+            "markers": "python_version >= '3.10'",
+            "version": "==5.7.0"
+        },
+        "packaging": {
+            "hashes": [
+                "sha256:94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79",
+                "sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c"
+            ],
+            "markers": "python_version >= '3.9'",
+            "version": "==26.3"
+        },
+        "prompt-toolkit": {
+            "hashes": [
+                "sha256:01c0891d7f9237d5e339f7d3e42cdae80b7534abb1c7c0e3352efba6231492f2",
+                "sha256:9ec8a0ad96d5c56148b3f914aa79c1564c3fde5d2e6b876e7bc327e353cf8fa6"
+            ],
+            "markers": "python_version >= '3.10'",
+            "version": "==3.0.53"
         },
         "psycopg": {
             "hashes": [
@@ -266,6 +351,14 @@
             ],
             "markers": "python_version >= '3.10'",
             "version": "==6.0.4"
+        },
+        "redis": {
+            "hashes": [
+                "sha256:5006c60d5f9d2e907cd8e6c6c86353cac4e98373a3325f12bbfca8d160c5f9c7",
+                "sha256:950fa56fe0e16d12f82ab793875f7516dcb3d0d42151accbdfed5a8775c971b1"
+            ],
+            "markers": "python_version >= '3.11'",
+            "version": "==8.2.1"
         },
         "referencing": {
             "hashes": [
@@ -449,6 +542,14 @@
             "markers": "python_version >= '2'",
             "version": "==2026.6"
         },
+        "tzlocal": {
+            "hashes": [
+                "sha256:ba976898bad27945178c9ca25c222c19e322b30c10342b9f40b46714f70d2d5f",
+                "sha256:ecab534f6d65d9deb4c4ea52c121ab6dd5958e9b878e71dcb102578269752454"
+            ],
+            "markers": "python_version >= '3.10'",
+            "version": "==5.4.5"
+        },
         "uritemplate": {
             "hashes": [
                 "sha256:480c2ed180878955863323eea31b0ede668795de182617fef9c6ca09e6ec9d0e",
@@ -464,6 +565,49 @@
             ],
             "markers": "python_version >= '3.10'",
             "version": "==2.8.0"
+        },
+        "vine": {
+            "hashes": [
+                "sha256:40fdf3c48b2cfe1c38a49e9ae2da6fda88e4794c810050a728bd7413811fb1dc",
+                "sha256:8b62e981d35c41049211cf62a0a1242d8c1ee9bd15bb196ce38aefd6799e61e0"
+            ],
+            "markers": "python_version >= '3.6'",
+            "version": "==5.1.0"
+        },
+        "wcwidth": {
+            "hashes": [
+                "sha256:09f11ec454a353c2d7b59fdf5724b74c687f8a284a5b040ea98de62da46cf64e",
+                "sha256:0dce73515789fed7d7afb5dad267aa87fa289ac4f4818d1bf2fe3b6ad0d223e7",
+                "sha256:162be8bf3bde0e5400e0bac6de3ae27a2b817d9fe6c64f31586b1c6a3cf7d17a",
+                "sha256:20721afafffb4ed5eb16dc3b12e3fa1ab0616ac40522604b22c33f7b26f424a2",
+                "sha256:236ab37bbb7946062fa7ef4872ce504abbb178e98ccebe6dba80c774adfc5867",
+                "sha256:29767ca60ca0639b9410854fcb640954c86bc1e2df7b74d5010a23f4c85a7b72",
+                "sha256:356889beb7130574ee3c3aa84a863cd9b2de1a7d166c40a9c106165ff9b661b4",
+                "sha256:35a780c91032804a31d6cb85c8d05ebeaea48c8ade547cbf182100ef4ba9c031",
+                "sha256:4979e6bfddb9d96ab13d323c4e3d40e1b12523794082edf38f33641064390048",
+                "sha256:4aa25658465d42136294a2decd50e65802eac1bca8bbb84ca8ff32ae042609a5",
+                "sha256:50bd5d88f533b5c38a7a2b5f4b6e8420e130aa7f249c9e4072d4eb5fbceb3c85",
+                "sha256:519018769da1e72b091f659d4d60e0c903a71e013e023bc8d1a06d99317d2a9c",
+                "sha256:52d62cae9e39a2fb6106cfaa091c909abdcb1ef775e65589d4ef06bae283cb9d",
+                "sha256:5a048794839999285ea9e132aa6e4158ff05cac547a66d46d23dd551e7a46f4f",
+                "sha256:5b0e09bedad4d3e94c959460638cc02c6af747089cbcafa5a81c2546123cecb7",
+                "sha256:6c788badde1b6c063cfb82d3b3dd3d3c6773b02f42589bf19f441d208d0d7817",
+                "sha256:70ccebb2db658dc34368fa9207040a90d95ed2e1344bb7b1c24123b1d59059a6",
+                "sha256:871343479698a6483f8ab7e35496587370483ebeea21aa00dcaeaa2c64216860",
+                "sha256:8acab7e002a49c49aaf5b0677689ce84140516d3a61f000b30c8cc364b6f618c",
+                "sha256:9016ddf273b7e7a32619e5872ba7472b72077b95ad5c01eeff49e4e9b87696b9",
+                "sha256:bf9a9ffffd937b4e4bed5991f8d4c7f007628bfcad64b6d2ad24de52b87a353f",
+                "sha256:c04f8b9e17de812a2d4c5eceb34babcfef42ad034d6eb73f8c3f66aa8005c113",
+                "sha256:d31ad6d69df9857f87c9c7ffcafd85e05cd11e9438256c870febe14b64479222",
+                "sha256:d5ede472359d622463296d14d9bd53fe9940d918060486b11a8ec6dfd5131525",
+                "sha256:dcc53f795760987020e10d4221716caebc5787cdec8b4ffd7b6068568ee2f4dd",
+                "sha256:e0d324a5fd743080c5c4e6790949573f40062641c51b59373b247000d1907555",
+                "sha256:edbf685409b190792980f53cfeaa76a63e3c1142e59a771a733fc2e017177782",
+                "sha256:f707889fc092936b053628867f2a9196beecc9afcb6c628c81728dad8cd46c3d",
+                "sha256:fc2c293fec9761b1cf48d21fd78ec3374f41daee01516a1476fd0416826ec871"
+            ],
+            "markers": "python_version >= '3.9'",
+            "version": "==0.9.7"
         }
     },
     "develop": {}

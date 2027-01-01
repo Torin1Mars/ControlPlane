@@ -21,6 +21,22 @@ from .services.company_deletion import (
     cancel_company_deletion,
 )
 
+from django.core.files.base import ContentFile
+from django.core.files.storage import storages
+
+from ..projects.models.project import Project
+from ..projects.models.files import ProjectFile
+
+from .models import CompanyDeletionStorageObject
+from .services.company_storage_cleanup import (
+    create_company_storage_inventory,
+    delete_company_storage_object,
+    delete_company_storage_objects,
+)
+
+from unittest.mock import Mock, patch
+
+
 # Create your tests here.cls
 
 
@@ -355,6 +371,28 @@ class CompanyDeletionServiceTests(APITestCase):
             role=CompanyMembership.Role.MEMBER,
         )
 
+        self.workspace = Workspace.objects.create(
+            company=self.company,
+            status=Workspace.Status.READY,
+        )
+
+        self.project = Project.objects.create(
+            workspace=self.workspace,
+            name="Inventory Test Project",
+            created_by=self.owner,
+        )
+
+    def create_project_file(self, *, project=None, filename="part.step"):
+        return ProjectFile.objects.create(
+            project=project or self.project,
+            uploaded_by=self.owner,
+            original_name=filename,
+            file=ContentFile(
+                b"test engineering file content",
+                name=filename,
+            ),
+        )
+
     def test_owner_can_request_deletion_of_archived_company(self):
         deletion_request = request_company_deletion(
             company_id=self.company.id,
@@ -510,7 +548,6 @@ class CompanyDeletionServiceTests(APITestCase):
                 user=self.member,
             )
 
-
     def test_cannot_cancel_when_no_scheduled_request_exists(self):
         self.company.is_archived = True
         self.company.save(update_fields=["is_archived"])
@@ -521,11 +558,7 @@ class CompanyDeletionServiceTests(APITestCase):
                 user=self.owner,
             )
 
-
     def test_expired_deletion_request_cannot_be_cancelled(self):
-        self.company.is_archived = True
-        self.company.save(update_fields=["is_archived"])
-
         deletion_request = request_company_deletion(
             company_id=self.company.id,
             user=self.owner,
@@ -541,3 +574,434 @@ class CompanyDeletionServiceTests(APITestCase):
                 company_id=self.company.id,
                 user=self.owner,
             )
+
+    def test_inventory_records_all_company_files(self):
+            file_a = self.create_project_file(filename="part_a.step")
+            file_b = self.create_project_file(filename="part_b.step")
+
+            deletion_request = request_company_deletion(
+                company_id=self.company.id,
+                user=self.owner,
+            )
+
+            result = create_company_storage_inventory(
+                deletion_request=deletion_request,
+            )
+
+            storage = storages["default"]
+
+            self.assertEqual(result["created_count"], 2)
+            self.assertEqual(result["existing_count"], 0)
+            self.assertEqual(result["total_count"], 2)
+            self.assertEqual(
+                result["bucket_name"],
+                storage.bucket_name,
+            )
+
+            inventory_keys = set(
+                CompanyDeletionStorageObject.objects.filter(
+                    deletion_request=deletion_request,
+                ).values_list("object_key", flat=True)
+            )
+
+            self.assertEqual(
+                inventory_keys,
+                {file_a.file.name, file_b.file.name},
+            )
+
+    def test_inventory_excludes_files_from_other_companies(self):
+        other_company = Company.objects.create(
+            name="Other Inventory Company",
+            created_by=self.owner,
+            is_archived=True,
+            archived_at=timezone.now(),
+            archived_by=self.owner,
+        )
+
+        other_workspace = Workspace.objects.create(
+            company=other_company,
+            status=Workspace.Status.READY,
+        )
+
+        other_project = Project.objects.create(
+            workspace=other_workspace,
+            name="Other Company Project",
+            created_by=self.owner,
+        )
+
+        company_file = self.create_project_file(
+            filename="company_part.step",
+        )
+
+        other_file = self.create_project_file(
+            project=other_project,
+            filename="other_part.step",
+        )
+
+        deletion_request = request_company_deletion(
+            company_id=self.company.id,
+            user=self.owner,
+        )
+
+        create_company_storage_inventory(
+            deletion_request=deletion_request,
+        )
+
+        inventory_keys = set(
+            CompanyDeletionStorageObject.objects.filter(
+                deletion_request=deletion_request,
+            ).values_list("object_key", flat=True)
+        )
+
+        self.assertEqual(inventory_keys, {company_file.file.name})
+        self.assertNotIn(other_file.file.name, inventory_keys)
+
+    def test_inventory_excludes_empty_file_references(self):
+        self.create_project_file(filename="valid_part.step")
+
+        ProjectFile.objects.create(
+            project=self.project,
+            uploaded_by=self.owner,
+            original_name="empty_part.step",
+            file="",
+        )
+
+        deletion_request = request_company_deletion(
+            company_id=self.company.id,
+            user=self.owner,
+        )
+
+        result = create_company_storage_inventory(
+            deletion_request=deletion_request,
+        )
+
+        self.assertEqual(result["created_count"], 1)
+        self.assertEqual(result["total_count"], 1)
+
+    def test_running_inventory_twice_does_not_create_duplicates(self):
+        self.create_project_file(filename="part.step")
+
+        deletion_request = request_company_deletion(
+            company_id=self.company.id,
+            user=self.owner,
+        )
+
+        first_result = create_company_storage_inventory(
+            deletion_request=deletion_request,
+        )
+
+        second_result = create_company_storage_inventory(
+            deletion_request=deletion_request,
+        )
+
+        self.assertEqual(first_result["created_count"], 1)
+        self.assertEqual(second_result["created_count"], 0)
+        self.assertEqual(second_result["existing_count"], 1)
+
+        self.assertEqual(
+            CompanyDeletionStorageObject.objects.filter(
+                deletion_request=deletion_request,
+            ).count(),
+            1,
+        )
+
+    def test_inventory_does_not_delete_project_files(self):
+        project_file = self.create_project_file(
+            filename="preserved_part.step",
+        )
+
+        original_key = project_file.file.name
+
+        deletion_request = request_company_deletion(
+            company_id=self.company.id,
+            user=self.owner,
+        )
+
+        create_company_storage_inventory(
+            deletion_request=deletion_request,
+        )
+
+        project_file.refresh_from_db()
+
+        self.assertTrue(
+            ProjectFile.objects.filter(pk=project_file.pk).exists()
+        )
+        self.assertEqual(project_file.file.name, original_key)
+
+        inventory_object = CompanyDeletionStorageObject.objects.get(
+            deletion_request=deletion_request,
+            object_key=original_key,
+        )
+
+        self.assertEqual(
+            inventory_object.status,
+            CompanyDeletionStorageObject.Status.PENDING,
+        )
+
+    def create_storage_object(self):
+        deletion_request = request_company_deletion(
+            company_id=self.company.id,
+            user=self.owner,
+        )
+
+        storage_object = CompanyDeletionStorageObject.objects.create(
+            deletion_request=deletion_request,
+            storage_alias="default",
+            bucket_name="openplm-files",
+            object_key="projects/test/files/part.step",
+        )
+
+        return storage_object
+
+    @patch(
+        "apps.companies.services.company_storage_cleanup.storages"
+    )
+    def test_storage_object_is_deleted_successfully(self, mock_storages):
+        storage_object = self.create_storage_object()
+
+        mock_storage = Mock()
+        mock_storage.bucket_name = "openplm-files"
+        mock_storages.__getitem__.return_value = mock_storage
+
+        result = delete_company_storage_object(
+            storage_object_id=storage_object.id,
+        )
+
+        storage_object.refresh_from_db()
+
+        mock_storage.delete.assert_called_once_with(
+            storage_object.object_key
+        )
+
+        self.assertEqual(result["status"], "deleted")
+        self.assertEqual(
+            storage_object.status,
+            CompanyDeletionStorageObject.Status.DELETED,
+        )
+        self.assertEqual(storage_object.attempt_count, 1)
+        self.assertIsNotNone(storage_object.deleted_at)
+        self.assertEqual(storage_object.last_error, "")
+
+    @patch(
+        "apps.companies.services.company_storage_cleanup.storages"
+    )
+    def test_failed_storage_deletion_can_be_retried(self, mock_storages):
+        storage_object = self.create_storage_object()
+
+        mock_storage = Mock()
+        mock_storage.bucket_name = "openplm-files"
+        mock_storage.delete.side_effect = [
+            RuntimeError("Temporary MinIO error"),
+            None,
+        ]
+        mock_storages.__getitem__.return_value = mock_storage
+
+        first_result = delete_company_storage_object(
+            storage_object_id=storage_object.id,
+        )
+
+        storage_object.refresh_from_db()
+
+        self.assertEqual(first_result["status"], "failed")
+        self.assertEqual(
+            storage_object.status,
+            CompanyDeletionStorageObject.Status.FAILED,
+        )
+        self.assertEqual(storage_object.attempt_count, 1)
+        self.assertEqual(
+            storage_object.last_error,
+            "Temporary MinIO error",
+        )
+
+        second_result = delete_company_storage_object(
+            storage_object_id=storage_object.id,
+        )
+
+        storage_object.refresh_from_db()
+
+        self.assertEqual(second_result["status"], "deleted")
+        self.assertEqual(
+            storage_object.status,
+            CompanyDeletionStorageObject.Status.DELETED,
+        )
+        self.assertEqual(storage_object.attempt_count, 2)
+        self.assertEqual(storage_object.last_error, "")
+
+    @patch(
+        "apps.companies.services.company_storage_cleanup.storages"
+    )
+    def test_bucket_mismatch_prevents_storage_deletion(
+            self,
+            mock_storages,
+    ):
+        storage_object = self.create_storage_object()
+
+        mock_storage = Mock()
+        mock_storage.bucket_name = "different-bucket"
+        mock_storages.__getitem__.return_value = mock_storage
+
+        result = delete_company_storage_object(
+            storage_object_id=storage_object.id,
+        )
+
+        storage_object.refresh_from_db()
+
+        mock_storage.delete.assert_not_called()
+
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(
+            storage_object.status,
+            CompanyDeletionStorageObject.Status.FAILED,
+        )
+        self.assertEqual(storage_object.attempt_count, 1)
+        self.assertIn("bucket", storage_object.last_error.lower())
+
+    @patch(
+        "apps.companies.services.company_storage_cleanup.storages"
+    )
+    def test_already_deleted_storage_object_is_skipped(
+            self,
+            mock_storages,
+    ):
+        storage_object = self.create_storage_object()
+
+        storage_object.status = (
+            CompanyDeletionStorageObject.Status.DELETED
+        )
+        storage_object.deleted_at = timezone.now()
+        storage_object.save(
+            update_fields=["status", "deleted_at"]
+        )
+
+        result = delete_company_storage_object(
+            storage_object_id=storage_object.id,
+        )
+
+        mock_storages.__getitem__.assert_not_called()
+
+        storage_object.refresh_from_db()
+
+        self.assertEqual(result["status"], "deleted")
+        self.assertTrue(result["already_deleted"])
+        self.assertEqual(storage_object.attempt_count, 0)
+
+    @patch(
+        "apps.companies.services.company_storage_cleanup.storages"
+    )
+    def test_batch_cleanup_deletes_all_pending_objects(
+            self,
+            mock_storages,
+    ):
+        deletion_request = request_company_deletion(
+            company_id=self.company.id,
+            user=self.owner,
+        )
+
+        objects = [
+            CompanyDeletionStorageObject.objects.create(
+                deletion_request=deletion_request,
+                storage_alias="default",
+                bucket_name="openplm-files",
+                object_key=f"projects/test/files/part_{i}.step",
+            )
+            for i in range(3)
+        ]
+
+        mock_storage = Mock()
+        mock_storage.bucket_name = "openplm-files"
+        mock_storages.__getitem__.return_value = mock_storage
+
+        result = delete_company_storage_objects(
+            deletion_request=deletion_request,
+        )
+
+        self.assertEqual(result["total"], 3)
+        self.assertEqual(result["deleted"], 3)
+        self.assertEqual(result["failed"], 0)
+
+        for storage_object in objects:
+            storage_object.refresh_from_db()
+            self.assertEqual(
+                storage_object.status,
+                CompanyDeletionStorageObject.Status.DELETED,
+            )
+
+        self.assertEqual(mock_storage.delete.call_count, 3)
+
+    @patch(
+        "apps.companies.services.company_storage_cleanup.storages"
+    )
+    def test_batch_cleanup_continues_after_individual_failure(
+            self,
+            mock_storages,
+    ):
+        deletion_request = request_company_deletion(
+            company_id=self.company.id,
+            user=self.owner,
+        )
+
+        for i in range(3):
+            CompanyDeletionStorageObject.objects.create(
+                deletion_request=deletion_request,
+                storage_alias="default",
+                bucket_name="openplm-files",
+                object_key=f"projects/test/files/part_{i}.step",
+            )
+
+        mock_storage = Mock()
+        mock_storage.bucket_name = "openplm-files"
+        mock_storage.delete.side_effect = [
+            None,
+            RuntimeError("Temporary MinIO error"),
+            None,
+        ]
+        mock_storages.__getitem__.return_value = mock_storage
+
+        result = delete_company_storage_objects(
+            deletion_request=deletion_request,
+        )
+
+        self.assertEqual(result["total"], 3)
+        self.assertEqual(result["deleted"], 2)
+        self.assertEqual(result["failed"], 1)
+
+        self.assertEqual(mock_storage.delete.call_count, 3)
+
+    @patch(
+        "apps.companies.services.company_storage_cleanup.storages"
+    )
+    def test_batch_cleanup_can_retry_failed_objects(
+            self,
+            mock_storages,
+    ):
+        deletion_request = request_company_deletion(
+            company_id=self.company.id,
+            user=self.owner,
+        )
+
+        storage_object = CompanyDeletionStorageObject.objects.create(
+            deletion_request=deletion_request,
+            storage_alias="default",
+            bucket_name="openplm-files",
+            object_key="projects/test/files/retry.step",
+            status=CompanyDeletionStorageObject.Status.FAILED,
+        )
+
+        mock_storage = Mock()
+        mock_storage.bucket_name = "openplm-files"
+        mock_storages.__getitem__.return_value = mock_storage
+
+        result = delete_company_storage_objects(
+            deletion_request=deletion_request,
+        )
+
+        storage_object.refresh_from_db()
+
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["deleted"], 1)
+        self.assertEqual(result["failed"], 0)
+
+        self.assertEqual(
+            storage_object.status,
+            CompanyDeletionStorageObject.Status.DELETED,
+        )
